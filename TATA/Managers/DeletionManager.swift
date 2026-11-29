@@ -131,45 +131,33 @@ final class DeletionManager: ObservableObject {
         let assetsToDelete = pendingAssets
         let deletedIdentifiers = Set(assetsToDelete.map(\.localIdentifier))
         isDeleting = true
-        Task { @MainActor in
-            // Read resources before deletion; after success they may be unavailable.
-            let deletedBytes: Int64
-            do {
-                var total: Int64 = 0
-                for asset in assetsToDelete {
-                    total += try await PhotoService.shared.mediaFileSize(asset: asset)
-                }
-                deletedBytes = total
-            } catch {
-                isDeleting = false
-                completion(.failure)
-                return
-            }
-
-            PhotoService.shared.delete(assets: assetsToDelete) { result in
-                Task { @MainActor in
-                    self.isDeleting = false
-                    if case .success = result {
-                        self.confirmedDeletedIdentifiers.formUnion(deletedIdentifiers)
-                        self.deletedMediaCount += assetsToDelete.count
-                        self.deletedMediaBytes += deletedBytes
-                        UserDefaults.standard.set(
-                            self.deletedMediaCount,
-                            forKey: Self.deletedMediaCountKey
-                        )
-                        UserDefaults.standard.set(
-                            self.deletedMediaBytes,
-                            forKey: Self.deletedMediaBytesKey
-                        )
-                        self.pendingAssets.removeAll { deletedIdentifiers.contains($0.localIdentifier) }
-                        for identifier in deletedIdentifiers {
-                            self.sourceByAssetIdentifier[identifier] = nil
-                        }
-                        self.savePendingAssets()
-                        ActionFeedback.success()
+        // Snapshot known sizes before deletion without waiting for resource downloads.
+        let deletedBytes = assetsToDelete.reduce(Int64(0)) {
+            $0 + (PhotoService.shared.cachedMediaFileSize(asset: $1) ?? 0)
+        }
+        PhotoService.shared.delete(assets: assetsToDelete) { result in
+            Task { @MainActor in
+                self.isDeleting = false
+                if case .success = result {
+                    self.confirmedDeletedIdentifiers.formUnion(deletedIdentifiers)
+                    self.deletedMediaCount += assetsToDelete.count
+                    self.deletedMediaBytes += deletedBytes
+                    UserDefaults.standard.set(
+                        self.deletedMediaCount,
+                        forKey: Self.deletedMediaCountKey
+                    )
+                    UserDefaults.standard.set(
+                        self.deletedMediaBytes,
+                        forKey: Self.deletedMediaBytesKey
+                    )
+                    self.pendingAssets.removeAll { deletedIdentifiers.contains($0.localIdentifier) }
+                    for identifier in deletedIdentifiers {
+                        self.sourceByAssetIdentifier[identifier] = nil
                     }
-                    completion(result)
+                    self.savePendingAssets()
+                    ActionFeedback.success()
                 }
+                completion(result)
             }
         }
     }

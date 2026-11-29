@@ -155,6 +155,11 @@ final class PhotoService {
         }
     }
 
+    func cachedMediaFileSize(asset: PHAsset) -> Int64? {
+        let key = "\(asset.localIdentifier)-\(asset.modificationDate?.timeIntervalSince1970 ?? 0)" as NSString
+        return fileSizeCache.object(forKey: key)?.int64Value
+    }
+
     /// Counts the current media representation, including both parts of a Live Photo.
     func mediaFileSize(asset: PHAsset) async throws -> Int64 {
         try Task.checkCancellation()
