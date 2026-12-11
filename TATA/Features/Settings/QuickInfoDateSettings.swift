@@ -42,8 +42,18 @@ struct QuickInfoDatePreferences: DynamicProperty {
     @AppStorage("quickInfoDateSeparator") var separator = "-"
     @AppStorage("quickInfoAbbreviateMonth") var abbreviateMonth = false
     @AppStorage("quickInfoShowCurrentYear") var showCurrentYear = false
+    @AppStorage("quickInfoShowTime") var showTime = false
 
     func display(_ date: Date) -> String {
+        let dateText = formattedDate(date)
+        guard showTime else { return dateText }
+
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        return "\(dateText) \(formatter.string(from: date))"
+    }
+
+    private func formattedDate(_ date: Date) -> String {
         let formatter = DateFormatter()
         if abbreviateMonth {
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -111,6 +121,7 @@ private struct QuickInfoDateFormatSection: View {
                 }
             }
             Toggle("Show Current Year", isOn: preferences.$showCurrentYear)
+            Toggle("Show Time", isOn: preferences.$showTime)
         }
     }
 }
