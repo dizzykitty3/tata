@@ -1,62 +1,37 @@
 import SwiftUI
 import Photos
 
-enum PendingDeletionLayout {
-    static let buttonBottomInset: CGFloat = 72
-    static let gridSpacing: CGFloat = 2
-    static let gridTargetSize = CGSize(width: 600, height: 600)
-}
-
 struct PendingDeletionSheet: View {
-    @ObservedObject
-    var deletionManager: DeletionManager
+    @ObservedObject var deletionManager: DeletionManager
 
-    @Environment(\.dismiss)
-    private var dismiss
-
+    @Environment(\.dismiss) private var dismiss
     @State private var isDeleting = false
     @State private var errorMessage: String?
-    @State private var selectedPhoto: PendingDeletionPhoto?
+    @State private var isEditing = false
+    @State private var selectedIdentifiers = Set<String>()
+    @State private var preview: PendingDeletionPreview?
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
-                AdaptiveMediaGrid {
-                    ForEach(
-                        deletionManager.pendingAssets,
-                        id: \.localIdentifier
-                    ) { asset in
-                        GeometryReader { proxy in
-                            gridMedia(for: asset)
-                                .frame(
-                                    width: proxy.size.width,
-                                    height: proxy.size.height
-                                )
-                                .clipped()
+            Group {
+                if deletionManager.pendingAssets.isEmpty {
+                    ContentUnavailableView(
+                        "No Pending Deletions",
+                        systemImage: "trash",
+                        description: Text("Media you mark for deletion in Swipe, Timeline, or Categories appears here.")
+                    )
+                } else {
+                    AdaptiveMediaGrid {
+                        ForEach(deletionManager.pendingAssets, id: \.localIdentifier) { asset in
+                            gridCell(for: asset)
                         }
-                        .aspectRatio(1, contentMode: .fit)
+                    }
+                    .safeAreaPadding(.vertical, 8)
+                    .safeAreaInset(edge: .bottom) {
+                        bottomAction
+                            .padding(.bottom, 16)
                     }
                 }
-                .safeAreaPadding(.vertical, 8)
-
-                Button {
-                    deletePendingAssets()
-                } label: {
-                    MediaDeletionLabel(
-                        assets: deletionManager.pendingAssets,
-                        actionName: "Delete"
-                    )
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 28)
-                        .frame(height: ActionButtonLayout.height)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.tint(.red).interactive(), in: .capsule)
-                .buttonBorderShape(.capsule)
-                .tint(.red)
-                .foregroundStyle(.white)
-                .disabled(isDeleting)
-                .padding(.bottom, 16)
             }
             .navigationTitle("Pending Deletions (\(deletionManager.pendingAssets.count))")
             .navigationBarTitleDisplayMode(.inline)
@@ -65,6 +40,16 @@ struct PendingDeletionSheet: View {
                     CrossfadeText(text: "Pending Deletions (\(deletionManager.pendingAssets.count))")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isEditing ? "Done" : "Edit") {
+                        if isEditing {
+                            finishEditing()
+                        } else {
+                            isEditing = true
+                        }
+                    }
+                    .disabled(isDeleting || deletionManager.pendingAssets.isEmpty)
                 }
             }
             .alert(
@@ -79,36 +64,125 @@ struct PendingDeletionSheet: View {
                 Text(errorMessage ?? "Please try again.")
             }
         }
-        .sheet(item: $selectedPhoto) { photo in
+        .sheet(item: $preview) { item in
             NavigationStack {
-                MediaPhotoPreviewSheet(asset: photo.asset)
+                mediaPreview(for: item.asset)
             }
+        }
+        .interactiveDismissDisabled(isDeleting)
+    }
+
+    private func gridCell(for asset: PHAsset) -> some View {
+        let isSelected = selectedIdentifiers.contains(asset.localIdentifier)
+        return GeometryReader { proxy in
+            Button {
+                if isEditing {
+                    if !selectedIdentifiers.insert(asset.localIdentifier).inserted {
+                        selectedIdentifiers.remove(asset.localIdentifier)
+                    }
+                } else {
+                    preview = PendingDeletionPreview(asset: asset)
+                }
+            } label: {
+                MediaView(asset: asset, targetSize: CGSize(width: 600, height: 600), contentMode: .fill)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .overlay {
+                        if isEditing {
+                            Color.accentColor.opacity(isSelected ? 0.25 : 0)
+                        } else if asset.mediaType == .video || asset.mediaSubtypes.contains(.photoLive) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 52))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(.white)
+                                .shadow(radius: 6)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isEditing {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? Color.accentColor : .white)
+                                .shadow(radius: 2)
+                                .padding(8)
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isDeleting)
+            .accessibilityLabel(Text(mediaTitle(for: asset)))
+            .accessibilityAddTraits(isEditing && isSelected ? .isSelected : [])
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    @ViewBuilder
+    private var bottomAction: some View {
+        if isEditing {
+            Button {
+                if deletionManager.restorePendingAssets(with: selectedIdentifiers) {
+                    finishEditing()
+                }
+            } label: {
+                Label {
+                    Text("Remove from Pending Deletions (\(selectedIdentifiers.count))")
+                } icon: {
+                    Image(systemName: MediaAction.removeFromPendingDeletions.symbol)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18)
+                .frame(minHeight: ActionButtonLayout.height)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .disabled(selectedIdentifiers.isEmpty)
+        } else {
+            Button(role: .destructive) {
+                deletePendingAssets()
+            } label: {
+                MediaDeletionLabel(assets: deletionManager.pendingAssets, actionName: "Delete")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 28)
+                    .frame(height: ActionButtonLayout.height)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.tint(.red).interactive(), in: .capsule)
+            .buttonBorderShape(.capsule)
+            .tint(.red)
+            .foregroundStyle(.white)
+            .disabled(isDeleting)
         }
     }
 
     @ViewBuilder
-    private func gridMedia(for asset: PHAsset) -> some View {
-        if asset.mediaType == .image,
-           !asset.mediaSubtypes.contains(.photoLive) {
-            Button {
-                selectedPhoto = PendingDeletionPhoto(asset: asset)
-            } label: {
-                MediaView(
-                    asset: asset,
-                    targetSize: PendingDeletionLayout.gridTargetSize,
-                    contentMode: .fill
-                )
+    private func mediaPreview(for asset: PHAsset) -> some View {
+        let remove = {
+            if deletionManager.restorePendingAssets(with: [asset.localIdentifier]) {
+                preview = nil
             }
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
-        } else {
-            MediaView(
-                asset: asset,
-                showsPlaybackButton: true,
-                targetSize: PendingDeletionLayout.gridTargetSize,
-                contentMode: .fill
-            )
         }
+        if asset.mediaType == .video {
+            VideoPlayerSheet(asset: asset, removeFromPendingDeletions: remove)
+                .navigationTitle("Video Playback")
+                .navigationBarTitleDisplayMode(.inline)
+        } else if asset.mediaSubtypes.contains(.photoLive) {
+            LivePhotoPlayerSheet(asset: asset, removeFromPendingDeletions: remove)
+                .navigationTitle("Live Photo Playback")
+                .navigationBarTitleDisplayMode(.inline)
+        } else {
+            MediaPhotoPreviewSheet(asset: asset, removeFromPendingDeletions: remove)
+        }
+    }
+
+    private func mediaTitle(for asset: PHAsset) -> LocalizedStringKey {
+        if asset.mediaType == .video { return "Video" }
+        return asset.mediaSubtypes.contains(.photoLive) ? "Live Photo" : "Photo"
+    }
+
+    private func finishEditing() {
+        selectedIdentifiers.removeAll()
+        isEditing = false
     }
 
     private func deletePendingAssets() {
@@ -130,10 +204,7 @@ struct PendingDeletionSheet: View {
     }
 }
 
-private struct PendingDeletionPhoto: Identifiable {
+private struct PendingDeletionPreview: Identifiable {
     let asset: PHAsset
-
-    var id: String {
-        asset.localIdentifier
-    }
+    var id: String { asset.localIdentifier }
 }

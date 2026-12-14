@@ -26,6 +26,10 @@ final class DeletionManager: ObservableObject {
 
     // Keep successful deletions excluded from snapshots fetched before completion.
     @Published private(set) var confirmedDeletedIdentifiers: Set<String> = []
+    private let restoredAssets = PassthroughSubject<[PHAsset], Never>()
+    var restoredPendingAssets: AnyPublisher<[PHAsset], Never> {
+        restoredAssets.eraseToAnyPublisher()
+    }
 
     private var sourceByAssetIdentifier: [String: Source] = [:]
 
@@ -90,16 +94,29 @@ final class DeletionManager: ObservableObject {
     }
 
     func undoSwipeDeletion(of identifier: String) -> PHAsset? {
-        guard !isDeleting, sourceByAssetIdentifier[identifier] == .swipe,
-              let index = pendingAssets.firstIndex(where: { $0.localIdentifier == identifier }) else {
-            return nil
-        }
+        guard sourceByAssetIdentifier[identifier] == .swipe else { return nil }
+        return removePendingAssets([identifier]).first
+    }
 
-        let asset = pendingAssets.remove(at: index)
-        sourceByAssetIdentifier[asset.localIdentifier] = nil
+    @discardableResult
+    func restorePendingAssets(with identifiers: Set<String>) -> Bool {
+        let removed = removePendingAssets(identifiers)
+        guard !removed.isEmpty else { return false }
+        restoredAssets.send(removed)
+        return true
+    }
+
+    private func removePendingAssets(_ identifiers: Set<String>) -> [PHAsset] {
+        guard !isDeleting else { return [] }
+        let removed = pendingAssets.filter { identifiers.contains($0.localIdentifier) }
+        guard !removed.isEmpty else { return [] }
+        pendingAssets.removeAll { identifiers.contains($0.localIdentifier) }
+        for asset in removed {
+            sourceByAssetIdentifier[asset.localIdentifier] = nil
+        }
         savePendingAssets()
         ActionFeedback.light()
-        return asset
+        return removed
     }
 
     func clearPendingAssets() {

@@ -136,11 +136,13 @@ struct MediaDetailActionBar: View {
     let asset: PHAsset
     let deletionManager: DeletionManager?
     let deletionSource: DeletionManager.Source?
+    var removeFromPendingDeletions: (() -> Void)? = nil
     let dismiss: () -> Void
 
     private var availableActions: [MediaAction] {
         MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions).filter { action in
-            showUnavailable || detailActionIsAvailable(action)
+            if action == .removeFromPendingDeletions { return detailActionIsAvailable(action) }
+            return showUnavailable || detailActionIsAvailable(action)
         }
     }
 
@@ -149,6 +151,7 @@ struct MediaDetailActionBar: View {
         case .mute: return asset.mediaType == .video || asset.mediaSubtypes.contains(.photoLive)
         case .favorite, .share: return true
         case .delete: return deletionManager != nil && deletionSource != nil
+        case .removeFromPendingDeletions: return removeFromPendingDeletions != nil
         default: return false
         }
     }
@@ -187,6 +190,18 @@ struct MediaDetailActionBar: View {
                     dismiss: dismiss
                 )
             }
+        case .removeFromPendingDeletions:
+            if let removeFromPendingDeletions {
+                let action = MediaAction.removeFromPendingDeletions
+                Button(action: removeFromPendingDeletions) {
+                    Image(systemName: action.symbol)
+                        .font(.title3)
+                        .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(action.title)
+            }
         default:
             EmptyView()
         }
@@ -200,17 +215,20 @@ struct MediaPhotoPreviewSheet: View {
     let asset: PHAsset
     let deletionManager: DeletionManager?
     let deletionSource: DeletionManager.Source?
+    let removeFromPendingDeletions: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
     init(
         asset: PHAsset,
         deletionManager: DeletionManager? = nil,
-        deletionSource: DeletionManager.Source? = nil
+        deletionSource: DeletionManager.Source? = nil,
+        removeFromPendingDeletions: (() -> Void)? = nil
     ) {
         self.asset = asset
         self.deletionManager = deletionManager
         self.deletionSource = deletionSource
+        self.removeFromPendingDeletions = removeFromPendingDeletions
     }
 
     var body: some View {
@@ -241,6 +259,7 @@ struct MediaPhotoPreviewSheet: View {
                     asset: asset,
                     deletionManager: deletionManager,
                     deletionSource: deletionSource,
+                    removeFromPendingDeletions: removeFromPendingDeletions,
                     dismiss: { dismiss() }
                 )
                     .padding(.bottom, 16)

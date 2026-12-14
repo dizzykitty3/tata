@@ -2,6 +2,7 @@ import SwiftUI
 
 enum MediaAction: String, CaseIterable, Identifiable {
     case playback, mute, favorite, share, undo, delete, pendingDeletions
+    case removeFromPendingDeletions
 
     static let showUnavailableKey = "showUnavailableMediaActions"
     static let hiddenStorageKey = "hiddenMediaActions"
@@ -30,6 +31,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
         case .undo: "Undo"
         case .delete: "Delete"
         case .pendingDeletions: "View Pending Deletions"
+        case .removeFromPendingDeletions: "Remove from Pending Deletions"
         }
     }
 
@@ -42,6 +44,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
         case .undo: "arrow.uturn.backward"
         case .delete: "trash"
         case .pendingDeletions: "trash.circle"
+        case .removeFromPendingDeletions: "minus.circle"
         }
     }
 

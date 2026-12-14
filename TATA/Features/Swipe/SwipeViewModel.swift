@@ -93,6 +93,27 @@ final class SwipeViewModel: ObservableObject {
                 self?.removeFromBrowsing(identifiers)
             }
             .store(in: &subscriptions)
+        deletionManager.restoredPendingAssets
+            .sink { [weak self] restored in
+                self?.restoreToBrowsing(restored)
+            }
+            .store(in: &subscriptions)
+    }
+
+    private func restoreToBrowsing(_ restored: [PHAsset]) {
+        let existing = Set(assets.map(\.localIdentifier))
+        let additions = restored.filter {
+            !existing.contains($0.localIdentifier)
+                && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
+                && (!remembersKeptMedia || !keptIdentifiers.contains($0.localIdentifier))
+        }
+        guard !additions.isEmpty else { return }
+        let anchor = current?.localIdentifier
+        let wasEmpty = assets.isEmpty
+        assets.append(contentsOf: additions)
+        assets.sort { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+        let restoredIndex = assets.firstIndex { $0.localIdentifier == anchor }
+        load(index: restoredIndex ?? (wasEmpty ? 0 : assets.count))
     }
 
     private func pendingAssetsChanged(_ pending: [PHAsset]) {

@@ -203,6 +203,7 @@ struct ContentView: View {
 
     private var availableSwipeActions: [MediaAction] {
         MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions).filter { action in
+            if action == .removeFromPendingDeletions { return false }
             if action == .undo { return swipeActionIsAvailable(action) }
             return showUnavailable || swipeActionIsAvailable(action)
         }
@@ -221,6 +222,8 @@ struct ContentView: View {
             return !deletionManager.pendingAssets.isEmpty
         case .delete:
             return swipeModel.current != nil
+        case .removeFromPendingDeletions:
+            return false
         }
     }
 
@@ -295,6 +298,8 @@ struct ContentView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Delete Current Media")
+        case .removeFromPendingDeletions:
+            EmptyView()
         }
     }
 

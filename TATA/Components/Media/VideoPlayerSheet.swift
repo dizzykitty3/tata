@@ -11,17 +11,20 @@ struct VideoPlayerSheet: View {
     let asset: PHAsset
     let deletionManager: DeletionManager?
     let deletionSource: DeletionManager.Source?
+    let removeFromPendingDeletions: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
     init(
         asset: PHAsset,
         deletionManager: DeletionManager? = nil,
-        deletionSource: DeletionManager.Source? = nil
+        deletionSource: DeletionManager.Source? = nil,
+        removeFromPendingDeletions: (() -> Void)? = nil
     ) {
         self.asset = asset
         self.deletionManager = deletionManager
         self.deletionSource = deletionSource
+        self.removeFromPendingDeletions = removeFromPendingDeletions
     }
 
     @ObservedObject
@@ -111,6 +114,7 @@ struct VideoPlayerSheet: View {
             asset: asset,
             deletionManager: deletionManager,
             deletionSource: deletionSource,
+            removeFromPendingDeletions: removeFromPendingDeletions,
             dismiss: { dismiss() }
         )
     }
