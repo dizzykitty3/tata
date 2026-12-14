@@ -29,6 +29,11 @@ struct SwipeView: View {
 
     @State private var isTransitioning = false
     @State private var settlingDirection: CGSize = .zero
+    @State private var returningAsset: PHAsset?
+
+    private var transitionAnimation: Animation {
+        .timingCurve(0.22, 1, 0.36, 1, duration: transitionDuration)
+    }
 
     private var direction: CGSize { isTransitioning ? settlingDirection : offset }
 
@@ -100,6 +105,8 @@ struct SwipeView: View {
                     .scaleEffect(!reduceMotion && shrinksCurrent ? 1 - 0.2 * progress : 1, anchor: .center)
                     .opacity(isReversing || (reduceMotion && isAdvancing) ? Double(1 - progress) : 1)
                     .offset(!reduceMotion && isAdvancing ? offset : .zero)
+                    .scaleEffect(!reduceMotion && returningAsset != nil ? 0.8 : 1)
+                    .opacity(returningAsset == nil ? 1 : 0)
                     .zIndex(1)
 
                     if let previous = model.previous {
@@ -111,6 +118,22 @@ struct SwipeView: View {
                             .allowsHitTesting(false)
                             .zIndex(2)
                     }
+
+                    if let returningAsset {
+                        MediaView(
+                            asset: returningAsset,
+                            showsPlaybackButton: false,
+                            targetSize: returningAsset.mediaType == .image
+                                ? PHImageManagerMaximumSize : PhotoService.browsingImageSize
+                        )
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .allowsHitTesting(false)
+                        .transition(
+                            reduceMotion ? .opacity
+                                : .scale(scale: 0.8).combined(with: .offset(y: -proxy.size.height))
+                        )
+                        .zIndex(3)
+                    }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .clipped()
@@ -120,6 +143,13 @@ struct SwipeView: View {
                 .onTapGesture {
                     guard tapToHideMediaUI, !isTransitioning else { return }
                     isUIHidden.toggle()
+                }
+                .onReceive(model.deletionActions) { action in
+                    guard !isTransitioning else { return }
+                    switch action {
+                    case .delete: requestDeletion(in: proxy.size)
+                    case .undo: undoDeletion()
+                    }
                 }
             }
             .mediaSafeArea(normalEdges: .vertical)
@@ -164,18 +194,7 @@ struct SwipeView: View {
         } ended: { translation in
             guard !isTransitioning else { return }
             if dragAxis == .vertical, translation.height < -swipeThreshold, model.current != nil {
-                guard let asset = model.current else { return }
-                confirmation.request(assets: [asset], onRequiresConfirmation: {
-                    withAnimation(.easeOut(duration: transitionDuration)) {
-                        offset = .zero
-                        dragAxis = nil
-                    }
-                }) {
-                    guard model.current?.localIdentifier == asset.localIdentifier else { return }
-                    dragAxis = .vertical
-                    if offset == .zero { offset = CGSize(width: 0, height: -1) }
-                    complete(to: CGSize(width: 0, height: -size.height), action: model.markCurrentForDeletion)
-                }
+                requestDeletion(in: size)
             } else if dragAxis == .horizontal, translation.width < -swipeThreshold, model.current != nil {
                 complete(to: CGSize(width: -size.width, height: 0), action: model.moveNext)
             } else if dragAxis == .horizontal, translation.width > swipeThreshold, model.previous != nil {
@@ -190,11 +209,48 @@ struct SwipeView: View {
         }
     }
 
+    private func requestDeletion(in size: CGSize) {
+        guard let asset = model.current else { return }
+        confirmation.request(assets: [asset], onRequiresConfirmation: {
+            withAnimation(.easeOut(duration: transitionDuration)) {
+                offset = .zero
+                dragAxis = nil
+            }
+        }) {
+            guard model.current?.localIdentifier == asset.localIdentifier, !isTransitioning else { return }
+            dragAxis = .vertical
+            offset.width = 0
+            if offset.height == 0 { offset.height = -1 }
+            complete(to: CGSize(width: 0, height: -size.height)) {
+                guard model.current?.localIdentifier == asset.localIdentifier else { return }
+                model.markCurrentForDeletion()
+            }
+        }
+    }
+
+    private func undoDeletion() {
+        guard let asset = model.undoableAsset else { return }
+        isTransitioning = true
+        offset = .zero
+        dragAxis = nil
+        withAnimation(transitionAnimation, completionCriteria: .removed) {
+            returningAsset = asset
+        } completion: {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                model.undoLastDeletion(of: asset.localIdentifier)
+                returningAsset = nil
+                isTransitioning = false
+            }
+        }
+    }
+
     private func complete(to destination: CGSize, action: @escaping () -> Void) {
         settlingDirection = offset
         isTransitioning = true
         withAnimation(
-            .timingCurve(0.22, 1, 0.36, 1, duration: transitionDuration),
+            transitionAnimation,
             completionCriteria: .removed
         ) {
             offset = destination

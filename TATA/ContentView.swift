@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Photos
 
 struct ContentView: View {
@@ -202,7 +203,8 @@ struct ContentView: View {
 
     private var availableSwipeActions: [MediaAction] {
         MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions).filter { action in
-            showUnavailable || swipeActionIsAvailable(action)
+            if action == .undo { return swipeActionIsAvailable(action) }
+            return showUnavailable || swipeActionIsAvailable(action)
         }
     }
 
@@ -214,11 +216,11 @@ struct ContentView: View {
         case .favorite, .share:
             return swipeModel.current != nil
         case .undo:
-            return deletionManager.hasPendingAssets(from: .swipe)
+            return swipeModel.undoableAsset != nil
         case .pendingDeletions:
             return !deletionManager.pendingAssets.isEmpty
         case .delete:
-            return false
+            return swipeModel.current != nil
         }
     }
 
@@ -260,8 +262,8 @@ struct ContentView: View {
                     .accessibilityLabel("Share Current Media")
             }
         case .undo:
-            if deletionManager.hasPendingAssets(from: .swipe) {
-                Button { swipeModel.undoLastDeletion() } label: {
+            if swipeModel.undoableAsset != nil {
+                Button { swipeModel.deletionActions.send(.undo) } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.title3)
                         .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
@@ -286,7 +288,13 @@ struct ContentView: View {
                     .accessibilityValue("\(deletionManager.pendingAssets.count) items")
             }
         case .delete:
-            EmptyView()
+            Button { swipeModel.deletionActions.send(.delete) } label: {
+                    Image(systemName: MediaAction.delete.symbol)
+                    .font(.title3)
+                    .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Delete Current Media")
         }
     }
 

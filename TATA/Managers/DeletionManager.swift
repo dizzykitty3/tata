@@ -89,11 +89,9 @@ final class DeletionManager: ObservableObject {
         ActionFeedback.light()
     }
 
-    @discardableResult
-    func undoLast(from source: Source) -> PHAsset? {
-        guard let index = pendingAssets.lastIndex(where: {
-            sourceByAssetIdentifier[$0.localIdentifier] == source
-        }) else {
+    func undoSwipeDeletion(of identifier: String) -> PHAsset? {
+        guard !isDeleting, sourceByAssetIdentifier[identifier] == .swipe,
+              let index = pendingAssets.firstIndex(where: { $0.localIdentifier == identifier }) else {
             return nil
         }
 
@@ -102,12 +100,6 @@ final class DeletionManager: ObservableObject {
         savePendingAssets()
         ActionFeedback.light()
         return asset
-    }
-
-    func hasPendingAssets(from source: Source) -> Bool {
-        pendingAssets.contains {
-            sourceByAssetIdentifier[$0.localIdentifier] == source
-        }
     }
 
     func clearPendingAssets() {

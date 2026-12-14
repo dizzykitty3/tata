@@ -33,6 +33,14 @@ final class SwipeViewModel: ObservableObject {
 
     private var assets: [PHAsset]
     private var index = 0
+    @Published private(set) var undoableAsset: PHAsset?
+
+    enum DeletionAction {
+        case delete
+        case undo
+    }
+
+    let deletionActions = PassthroughSubject<DeletionAction, Never>()
     private struct Position: Codable {
         let identifier: String
         let date: Date?
@@ -47,7 +55,10 @@ final class SwipeViewModel: ObservableObject {
 
     var canReturnToLatest: Bool { !assets.isEmpty && index > 0 }
 
-    func returnToLatest() { load(index: 0) }
+    func returnToLatest() {
+        if canReturnToLatest { undoableAsset = nil }
+        load(index: 0)
+    }
 
     private func savePosition() {
         guard let anchor = current ?? assets.last else { return }
@@ -74,7 +85,7 @@ final class SwipeViewModel: ObservableObject {
         reset(with: service.fetchAssetSnapshot())
         deletionManager.$pendingAssets
             .sink { [weak self] pending in
-                self?.removeFromBrowsing(Set(pending.map(\.localIdentifier)))
+                self?.pendingAssetsChanged(pending)
             }
             .store(in: &subscriptions)
         deletionManager.$confirmedDeletedIdentifiers
@@ -82,6 +93,18 @@ final class SwipeViewModel: ObservableObject {
                 self?.removeFromBrowsing(identifiers)
             }
             .store(in: &subscriptions)
+    }
+
+    private func pendingAssetsChanged(_ pending: [PHAsset]) {
+        let identifiers = Set(pending.map(\.localIdentifier))
+        if let undoableAsset {
+            let previousIdentifiers = Set(deletionManager.pendingAssets.map(\.localIdentifier))
+            if !identifiers.contains(undoableAsset.localIdentifier)
+                || !identifiers.isSubset(of: previousIdentifiers) {
+                self.undoableAsset = nil
+            }
+        }
+        removeFromBrowsing(identifiers)
     }
 
     private func removeFromBrowsing(_ identifiers: Set<String>) {
@@ -104,6 +127,10 @@ final class SwipeViewModel: ObservableObject {
                 && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
                 && (!remembersKeptMedia || !keptIdentifiers.contains($0.localIdentifier))
         }
+        let anchor = current?.localIdentifier
+        defer {
+            if current?.localIdentifier != anchor { undoableAsset = nil }
+        }
         guard !self.assets.isEmpty, let position = savedPosition else {
             load(index: 0)
             return
@@ -120,7 +147,7 @@ final class SwipeViewModel: ObservableObject {
         }
     }
 
-    func load(index: Int) {
+    private func load(index: Int) {
         guard index >= 0 else {
             return
         }
@@ -168,6 +195,7 @@ final class SwipeViewModel: ObservableObject {
             return
         }
 
+        undoableAsset = nil
         if remembersKeptMedia, let current,
            keptIdentifiers.insert(current.localIdentifier).inserted {
             saveKeptIdentifiers()
@@ -180,6 +208,7 @@ final class SwipeViewModel: ObservableObject {
             return
         }
 
+        undoableAsset = nil
         let previousIdentifier = assets[index - 1].localIdentifier
         if keptIdentifiers.remove(previousIdentifier) != nil {
             saveKeptIdentifiers()
@@ -187,33 +216,13 @@ final class SwipeViewModel: ObservableObject {
         load(index: index - 1)
     }
 
-    func undoLastDeletion() {
-        guard deletionManager.undoLast(from: .swipe) != nil else {
-            return
-        }
+    func undoLastDeletion(of identifier: String) {
+        guard undoableAsset?.localIdentifier == identifier,
+              let asset = deletionManager.undoSwipeDeletion(of: identifier) else { return }
 
-        let currentIdentifier = current?.localIdentifier
-        let fetchResult = service.fetchAssets()
-        let pendingIdentifiers = Set(
-            deletionManager.pendingAssets.map(\.localIdentifier)
-        )
-
-        assets = (0..<fetchResult.count).map {
-            fetchResult.object(at: $0)
-        }.filter {
-            !pendingIdentifiers.contains($0.localIdentifier)
-                && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
-                && (!remembersKeptMedia || !keptIdentifiers.contains($0.localIdentifier))
-        }
-
-        if let currentIdentifier,
-           let currentIndex = assets.firstIndex(
-                where: { $0.localIdentifier == currentIdentifier }
-           ) {
-            load(index: currentIndex)
-        } else {
-            load(index: min(index, max(assets.count - 1, 0)))
-        }
+        let restoredIndex = min(index, assets.count)
+        assets.insert(asset, at: restoredIndex)
+        load(index: restoredIndex)
     }
 
     func markCurrentForDeletion() {
@@ -225,5 +234,6 @@ final class SwipeViewModel: ObservableObject {
             saveKeptIdentifiers()
         }
         deletionManager.add(current, source: .swipe)
+        undoableAsset = current
     }
 }
