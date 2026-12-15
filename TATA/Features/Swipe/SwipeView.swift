@@ -89,6 +89,12 @@ struct SwipeView: View {
                                 targetSize: current.mediaType == .image ? PHImageManagerMaximumSize : PhotoService.browsingImageSize
                             )
                             .id(current.localIdentifier)
+                        } else if model.isScoped {
+                            ContentUnavailableView(
+                                "Review Complete",
+                                systemImage: "checkmark.circle",
+                                description: Text("No more items to review here. Tap Done to return to the grid.")
+                            )
                         } else {
                             ContentUnavailableView(
                                 "No Media",

@@ -9,6 +9,33 @@ final class SwipeViewModel: ObservableObject {
     private let preloadCount = 5
     static let rememberKeptMediaKey = "rememberKeptMedia"
     private let kept: KeptMediaFilter
+    private let scopeIDs: Set<String>?
+    private var librarySnapshot: [PHAsset] = []
+    private var isPaused = false
+
+    var isScoped: Bool { scopeIDs != nil }
+
+    var gridExclusions: Set<String> { kept.excludedIdentifiers }
+
+    func startScope(_ selection: [PHAsset]) -> SwipeViewModel {
+        isPaused = true
+        undoableAsset = nil
+        return SwipeViewModel(
+            deletionManager: deletionManager, kept: kept, snapshot: selection,
+            scopeIDs: Set(selection.map(\.localIdentifier))
+        )
+    }
+
+    func finishScope() {
+        guard isPaused else { return }
+        isPaused = false
+        reset(with: librarySnapshot)
+    }
+
+    private func includes(_ asset: PHAsset) -> Bool {
+        scopeIDs?.contains(asset.localIdentifier) ?? true
+    }
+
     private var remembersKeptMedia: Bool {
         deletionManager.defaults.bool(forKey: Self.rememberKeptMediaKey)
     }
@@ -33,6 +60,7 @@ final class SwipeViewModel: ObservableObject {
         case undo
     }
 
+    let scopeRequests = PassthroughSubject<(String, [PHAsset]), Never>()
     let deletionActions = PassthroughSubject<DeletionAction, Never>()
     private struct Position: Codable {
         let identifier: String
@@ -42,7 +70,7 @@ final class SwipeViewModel: ObservableObject {
     }
     private static let positionKey = "swipeBrowsingPosition"
     private var savedPosition: Position? {
-        guard let data = deletionManager.defaults.data(forKey: Self.positionKey) else { return nil }
+        guard !isScoped, let data = deletionManager.defaults.data(forKey: Self.positionKey) else { return nil }
         return try? JSONDecoder().decode(Position.self, from: data)
     }
 
@@ -54,7 +82,7 @@ final class SwipeViewModel: ObservableObject {
     }
 
     private func savePosition() {
-        guard let anchor = current ?? assets.last else { return }
+        guard !isScoped, let anchor = current ?? assets.last else { return }
         let position = Position(identifier: anchor.localIdentifier, date: anchor.creationDate,
                                 index: index, atEnd: current == nil)
         if let data = try? JSONEncoder().encode(position) {
@@ -71,13 +99,17 @@ final class SwipeViewModel: ObservableObject {
     @Published
     var previous: PHAsset?
 
-    init(deletionManager: DeletionManager, kept: KeptMediaFilter, snapshot: [PHAsset]) {
+    init(
+        deletionManager: DeletionManager, kept: KeptMediaFilter,
+        snapshot: [PHAsset], scopeIDs: Set<String>? = nil
+    ) {
+        self.scopeIDs = scopeIDs
         self.deletionManager = deletionManager
         self.kept = kept
         reset(with: snapshot)
         deletionManager.added
             .sink { [weak self] additions in
-                guard let self else { return }
+                guard let self, !self.isPaused else { return }
                 self.undoableAsset = nil
                 if additions.count == 1, additions.first?.localIdentifier == self.current?.localIdentifier {
                     self.assets.removeCurrent()
@@ -103,9 +135,10 @@ final class SwipeViewModel: ObservableObject {
     }
 
     private func restoreToBrowsing(_ restored: [PHAsset]) {
+        guard !isPaused else { return }
         let existing = Set(assets.map(\.localIdentifier))
         let additions = restored.filter {
-            !existing.contains($0.localIdentifier)
+            includes($0) && !existing.contains($0.localIdentifier)
                 && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
                 && (!remembersKeptMedia || !kept.identifiers.contains($0.localIdentifier))
         }
@@ -120,13 +153,16 @@ final class SwipeViewModel: ObservableObject {
     }
 
     func reset(with assets: [PHAsset]) {
+        if !isScoped { librarySnapshot = assets }
+        guard !isPaused else { return }
+        let wasAtEnd = isScoped && current == nil && previous != nil
         let remember = remembersKeptMedia
         let deleted = deletionManager.confirmedDeletedIdentifiers
-        if deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
+        if !isScoped && deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
             self.assets.reset(assets)
         } else {
             self.assets.reset(assets.filter {
-                !deletionManager.isPending($0)
+                includes($0) && !deletionManager.isPending($0)
                     && !deleted.contains($0.localIdentifier)
                     && (!remember || !kept.identifiers.contains($0.localIdentifier))
             })
@@ -134,6 +170,14 @@ final class SwipeViewModel: ObservableObject {
         let anchor = current?.localIdentifier
         defer {
             if current?.localIdentifier != anchor { undoableAsset = nil }
+        }
+        if wasAtEnd {
+            load(index: self.assets.count)
+            return
+        }
+        if isScoped, let anchor, let restored = self.assets.firstIndex(where: { $0.localIdentifier == anchor }) {
+            load(index: restored)
+            return
         }
         guard !self.assets.isEmpty, let position = savedPosition else {
             load(index: 0)

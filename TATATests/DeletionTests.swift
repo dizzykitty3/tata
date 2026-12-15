@@ -179,6 +179,56 @@ struct DeletionTests {
         #expect(try store.snapshot().kept == ["1"])
     }
 
+    @Test func scopedNavigationAndUndoPreserveLibraryPosition() {
+        defer { cleanup() }
+        model.moveNext()
+        let scoped = model.startScope([assets[0], assets[3]])
+        #expect(scoped.current?.localIdentifier == "1")
+        scoped.moveNext()
+        #expect(scoped.current?.localIdentifier == "4")
+        scoped.markCurrentForDeletion()
+        #expect(scoped.current == nil)
+        scoped.undoLastDeletion(of: "4")
+        #expect(scoped.current?.localIdentifier == "4")
+        scoped.moveNext()
+        scoped.reset(with: assets)
+        #expect(scoped.current == nil)
+        model.finishScope()
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.next?.localIdentifier == "3")
+        #expect(pending.isEmpty)
+    }
+
+    @Test func scopedRestoreAndRefreshNeverIncludeOutsideItems() {
+        defer { cleanup() }
+        manager.add([assets[1], assets[2]], source: .category)
+        let scoped = model.startScope([assets[1], assets[3]])
+        #expect(scoped.current?.localIdentifier == "4")
+        manager.restorePendingAssets(with: ["2", "3"])
+        #expect(scoped.previous?.localIdentifier == "2")
+        scoped.reset(with: assets)
+        #expect(scoped.previous?.localIdentifier == "2")
+        #expect(scoped.next == nil)
+        scoped.markCurrentForDeletion()
+        model.finishScope()
+        #expect(pending == ["4"])
+        #expect(model.current?.localIdentifier == "1")
+        #expect(model.next?.localIdentifier == "2")
+    }
+
+    @Test func scopedDecisionsCarryOverWhenLibraryAnchorDisappears() throws {
+        defer { cleanup() }
+        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
+        let scoped = model.startScope([assets[0], assets[1]])
+        scoped.moveNext()
+        scoped.markCurrentForDeletion()
+        #expect(scoped.current == nil)
+        model.finishScope()
+        #expect(model.current?.localIdentifier == "3")
+        #expect(try store.snapshot().kept == ["1"])
+        #expect(pending == ["2"])
+    }
+
     @Test func emptyQueueSkipsSystemDeletion() async {
         defer { cleanup() }
         let result = await deleteAll()

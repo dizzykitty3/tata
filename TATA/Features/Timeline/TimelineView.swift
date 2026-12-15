@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Photos
 
@@ -77,6 +78,19 @@ struct TimelineView: View {
                 }
             }
             .navigationTitle("Timeline")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Timeline Span", selection: $timelineGrouping) {
+                            ForEach(TimelineGrouping.allCases) { span in
+                                Text(span.title).tag(span.rawValue)
+                            }
+                        }
+                    } label: {
+                        Label("Timeline Span", systemImage: "calendar.badge.clock")
+                    }
+                }
+            }
         }
         .onAppear {
             model.loadIfNeeded(grouping: grouping)
@@ -229,6 +243,7 @@ private struct TimelineMediaCollage: View {
 }
 
 struct MediaGridView: View {
+    @EnvironmentObject private var library: SwipeViewModel
     @StateObject private var confirmation = FavoriteDeletionConfirmation()
     let assets: [PHAsset]
     let title: String
@@ -240,9 +255,10 @@ struct MediaGridView: View {
     @State private var selectedPhoto: DatePhoto?
 
     var body: some View {
+        let visible = visibleAssets
         ZStack(alignment: .bottom) {
             AdaptiveMediaGrid {
-                ForEach(visibleAssets, id: \.localIdentifier) { asset in
+                ForEach(visible, id: \.localIdentifier) { asset in
                     TimelineGridCell(
                         asset: asset,
                         isSelecting: isSelecting,
@@ -257,6 +273,14 @@ struct MediaGridView: View {
                         selectedPhoto = DatePhoto(asset: asset)
                     }
                 }
+            }
+            .contentMargins(.bottom, ActionButtonLayout.height + 32, for: .scrollContent)
+
+            if visible.isEmpty {
+                ContentUnavailableView(
+                    "No Media to Review", systemImage: "photo.on.rectangle",
+                    description: Text("Go back to choose another group or review Pending Deletions.")
+                )
             }
 
             if isSelecting {
@@ -276,6 +300,20 @@ struct MediaGridView: View {
                 .tint(.red)
                 .foregroundStyle(.white)
                 .disabled(selectedAssetIdentifiers.isEmpty)
+                .padding(.bottom, 16)
+            } else if !visible.isEmpty {
+                Button {
+                    library.scopeRequests.send((title, assets))
+                } label: {
+                    Label("Start Swipe", systemImage: "hand.draw")
+                        .labelStyle(.titleAndIcon)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: ActionButtonLayout.height)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .padding(.bottom, 16)
             }
         }
@@ -304,8 +342,9 @@ struct MediaGridView: View {
     }
 
     private var visibleAssets: [PHAsset] {
-        guard !deletionManager.pendingAssets.isEmpty else { return assets }
-        return assets.filter { !deletionManager.isPending($0) }
+        let excluded = library.gridExclusions
+        guard !deletionManager.pendingAssets.isEmpty || !excluded.isEmpty else { return assets }
+        return assets.filter { !deletionManager.isPending($0) && !excluded.contains($0.localIdentifier) }
     }
 
     private var selectedAssets: [PHAsset] {
