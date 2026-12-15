@@ -4,14 +4,13 @@ import Combine
 
 @MainActor
 final class SwipeViewModel: ObservableObject {
-    private let service = PhotoService.shared
     private let deletionManager: DeletionManager
     private var subscriptions = Set<AnyCancellable>()
     private let preloadCount = 5
     static let rememberKeptMediaKey = "rememberKeptMedia"
     private let kept: KeptMediaFilter
     private var remembersKeptMedia: Bool {
-        UserDefaults.standard.bool(forKey: Self.rememberKeptMediaKey)
+        deletionManager.defaults.bool(forKey: Self.rememberKeptMediaKey)
     }
 
     func clearKeptMediaAndReturnToLatest() async {
@@ -43,7 +42,7 @@ final class SwipeViewModel: ObservableObject {
     }
     private static let positionKey = "swipeBrowsingPosition"
     private var savedPosition: Position? {
-        guard let data = UserDefaults.standard.data(forKey: Self.positionKey) else { return nil }
+        guard let data = deletionManager.defaults.data(forKey: Self.positionKey) else { return nil }
         return try? JSONDecoder().decode(Position.self, from: data)
     }
 
@@ -59,7 +58,7 @@ final class SwipeViewModel: ObservableObject {
         let position = Position(identifier: anchor.localIdentifier, date: anchor.creationDate,
                                 index: index, atEnd: current == nil)
         if let data = try? JSONEncoder().encode(position) {
-            UserDefaults.standard.set(data, forKey: Self.positionKey)
+            deletionManager.defaults.set(data, forKey: Self.positionKey)
         }
     }
 
@@ -190,7 +189,7 @@ final class SwipeViewModel: ObservableObject {
             .map { assets[$0] }
 
         if !assetsToPreload.isEmpty {
-            service.preload(assets: Array(assetsToPreload))
+            deletionManager.service.preload(assets: Array(assetsToPreload))
         }
     }
 

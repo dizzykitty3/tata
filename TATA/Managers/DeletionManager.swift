@@ -4,9 +4,20 @@ import Combine
 import UIKit
 
 @MainActor
+protocol ReviewMediaService {
+    func delete(assets: [PHAsset], completion: @escaping (PhotoDeletionResult) -> Void)
+    func cachedMediaFileSize(asset: PHAsset) -> Int64?
+    func preload(assets: [PHAsset])
+}
+
+extension PhotoService: ReviewMediaService {}
+
+@MainActor
 final class DeletionManager: ObservableObject {
     static let deletedMediaCountKey = "deletedMediaCount"
     private static let deletedMediaBytesKey = "deletedMediaBytes"
+    let service: any ReviewMediaService
+    let defaults: UserDefaults
     private var isDeleting = false
 
     @Published private(set) var deletedMediaBytes: Int64
@@ -38,10 +49,17 @@ final class DeletionManager: ObservableObject {
 
     private var sourceByAssetIdentifier: [String: Source] = [:]
 
-    init(store: ReviewStore? = nil, pending: [(PHAsset, Source)] = []) {
+    init(
+        store: ReviewStore? = nil,
+        pending: [(PHAsset, Source)] = [],
+        service: (any ReviewMediaService)? = nil,
+        defaults: UserDefaults = .standard
+    ) {
+        self.service = service ?? PhotoService.shared
+        self.defaults = defaults
         self.store = store
-        deletedMediaCount = UserDefaults.standard.integer(forKey: Self.deletedMediaCountKey)
-        deletedMediaBytes = (UserDefaults.standard.object(forKey: Self.deletedMediaBytesKey) as? NSNumber)?.int64Value ?? 0
+        deletedMediaCount = defaults.integer(forKey: Self.deletedMediaCountKey)
+        deletedMediaBytes = (defaults.object(forKey: Self.deletedMediaBytesKey) as? NSNumber)?.int64Value ?? 0
         pendingAssets = pending.map { $0.0 }
         for (asset, source) in pending {
             sourceByAssetIdentifier[asset.localIdentifier] = source
@@ -112,20 +130,20 @@ final class DeletionManager: ObservableObject {
         isDeleting = true
         // Snapshot known sizes before deletion without waiting for resource downloads.
         let deletedBytes = assetsToDelete.reduce(Int64(0)) {
-            $0 + (PhotoService.shared.cachedMediaFileSize(asset: $1) ?? 0)
+            $0 + (service.cachedMediaFileSize(asset: $1) ?? 0)
         }
-        PhotoService.shared.delete(assets: assetsToDelete) { result in
+        service.delete(assets: assetsToDelete) { result in
             Task { @MainActor in
                 self.isDeleting = false
                 if case .success = result {
                     self.confirmedDeletedIdentifiers.formUnion(deletedIdentifiers)
                     self.deletedMediaCount += assetsToDelete.count
                     self.deletedMediaBytes += deletedBytes
-                    UserDefaults.standard.set(
+                    self.defaults.set(
                         self.deletedMediaCount,
                         forKey: Self.deletedMediaCountKey
                     )
-                    UserDefaults.standard.set(
+                    self.defaults.set(
                         self.deletedMediaBytes,
                         forKey: Self.deletedMediaBytesKey
                     )
