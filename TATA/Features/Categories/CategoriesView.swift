@@ -1,15 +1,6 @@
 import Photos
 import SwiftUI
 
-private struct MediaTypeCategory: Identifiable {
-    let title: String
-    let assets: [PHAsset]
-
-    var id: String {
-        title
-    }
-}
-
 struct CategoriesView: View {
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
 
@@ -21,7 +12,7 @@ struct CategoriesView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                if model.albums.isEmpty, model.assets.isEmpty {
+                if model.albums.isEmpty, model.mediaTypes.isEmpty {
                     if model.isLoading {
                         ProgressView("Loading Categories…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -46,7 +37,7 @@ struct CategoriesView: View {
                             albums: sharedAlbums
                         )
 
-                        let mediaTypes = mediaTypeCategories
+                        let mediaTypes = model.mediaTypes
                         if !mediaTypes.isEmpty {
                             Section("Media Types") {
                                 ForEach(mediaTypes) { category in
@@ -137,28 +128,6 @@ struct CategoriesView: View {
         }
     }
 
-    private var mediaTypeCategories: [MediaTypeCategory] {
-        [
-            MediaTypeCategory(
-                title: "Videos",
-                assets: model.assets.filter { $0.mediaType == .video }
-            ),
-            MediaTypeCategory(
-                title: "Live Photos",
-                assets: model.assets.filter {
-                    $0.mediaSubtypes.contains(.photoLive)
-                }
-            ),
-            MediaTypeCategory(
-                title: "Other Media",
-                assets: model.assets.filter {
-                    $0.mediaType == .image
-                        && !$0.mediaSubtypes.contains(.photoLive)
-                }
-            )
-        ]
-        .filter { !$0.assets.isEmpty }
-    }
 }
 
 private struct CategoryMediaRow: View {
@@ -166,16 +135,10 @@ private struct CategoryMediaRow: View {
     let assets: [PHAsset]
     @ObservedObject var deletionManager: DeletionManager
 
-    private var mediaCount: Int {
-        let pendingIdentifiers = Set(
-            deletionManager.pendingAssets.map(\.localIdentifier)
-        )
-        return assets.filter {
-            !pendingIdentifiers.contains($0.localIdentifier)
-        }.count
-    }
-
     var body: some View {
+        let mediaCount = deletionManager.pendingAssets.isEmpty ? assets.count : assets.count {
+            !deletionManager.isPending($0)
+        }
         HStack(spacing: 12) {
             CategoryMediaCollage(assets: Array(assets.prefix(3)))
 

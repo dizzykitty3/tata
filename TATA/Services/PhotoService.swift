@@ -24,7 +24,7 @@ final class PhotoService {
         imageCache.totalCostLimit = 96 * 1024 * 1024
     }
 
-    func fetchAssets() -> PHFetchResult<PHAsset> {
+    nonisolated static func fetchAssets() -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [
             NSSortDescriptor(key: "creationDate", ascending: false)
@@ -33,12 +33,12 @@ final class PhotoService {
         return PHAsset.fetchAssets(with: options)
     }
 
-    func fetchAssetSnapshot() -> [PHAsset] {
+    nonisolated static func fetchAssetSnapshot() -> [PHAsset] {
         let result = fetchAssets()
         return (0..<result.count).map { result.object(at: $0) }
     }
 
-    func fetchAlbumSnapshot() -> [MediaAlbum] {
+    nonisolated static func fetchAlbumSnapshot() -> [MediaAlbum] {
         let collections = PHAssetCollection.fetchAssetCollections(
             with: .album,
             subtype: .any,

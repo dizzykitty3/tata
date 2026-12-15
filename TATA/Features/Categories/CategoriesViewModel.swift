@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import Photos
 
-struct MediaAlbum: Identifiable {
+nonisolated struct MediaAlbum: Identifiable {
     let collection: PHAssetCollection
     let assets: [PHAsset]
 
@@ -23,70 +23,95 @@ struct MediaAlbum: Identifiable {
     }
 }
 
+nonisolated struct MediaTypeCategory: Identifiable {
+    let title: String
+    let assets: [PHAsset]
+
+    var id: String {
+        title
+    }
+}
+
 @MainActor
 final class CategoriesViewModel: ObservableObject {
     @Published private(set) var albums: [MediaAlbum] = []
-    @Published private(set) var assets: [PHAsset] = []
+    @Published private(set) var mediaTypes: [MediaTypeCategory] = []
     @Published private(set) var isLoading = true
 
-    private var sourceAlbums: [MediaAlbum] = []
-    private var sourceAssets: [PHAsset] = []
-    private var keptSubscription: AnyCancellable?
-
-    init() {
-        keptSubscription = KeptMediaFilter.changes.dropFirst().sink { [weak self] _ in
-            self?.applyKeptFilter()
-        }
-    }
-
-    private func applyKeptFilter() {
-        let excluded = KeptMediaFilter.excludedIdentifiers
-        assets = sourceAssets.filter { !excluded.contains($0.localIdentifier) }
-        albums = sourceAlbums.compactMap { album in
-            let visible = album.assets.filter { !excluded.contains($0.localIdentifier) }
-            guard !visible.isEmpty else { return nil }
-            return MediaAlbum(collection: album.collection, assets: visible)
-        }
-    }
-
+    private let kept: KeptMediaFilter
+    private var sourceAlbums: [MediaAlbum]?
+    private var sourceAssets: [PHAsset]?
+    private var filteredRevision: Int?
     private var loadedRevision: Int?
-    private var loadingRevision: Int?
-    private var generation = UUID()
+    private var loading: Task<Void, Never>?
+
+    init(kept: KeptMediaFilter) {
+        self.kept = kept
+    }
+
+    func replace(with assets: [PHAsset]) {
+        loading?.cancel()
+        loading = nil
+        loadedRevision = PhotoLibraryRevision.shared.value
+        sourceAssets = assets
+        sourceAlbums = nil
+        albums = []
+        mediaTypes = []
+        isLoading = true
+    }
 
     func loadIfNeeded() {
         let revision = PhotoLibraryRevision.shared.value
-        guard loadedRevision != revision, loadingRevision != revision else { return }
-        reload()
-    }
+        if loadedRevision != revision {
+            sourceAlbums = nil
+            sourceAssets = nil
+        } else if filteredRevision == kept.visibleRevision, loading != nil || !isLoading {
+            return
+        }
 
-    func reload() {
+        loading?.cancel()
+        loadedRevision = revision
+        filteredRevision = kept.visibleRevision
         isLoading = true
-        let revision = PhotoLibraryRevision.shared.value
-        loadingRevision = revision
-        let token = UUID()
-        generation = token
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let albums = PhotoService.shared.fetchAlbumSnapshot()
-            let assets = PhotoService.shared.fetchAssetSnapshot()
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == token else { return }
-                self.sourceAlbums = albums
-                self.sourceAssets = assets
-                self.applyKeptFilter()
-                self.loadedRevision = revision
-                self.loadingRevision = nil
-                self.isLoading = false
-            }
+        let excluded = kept.excludedIdentifiers
+        let cachedAlbums = sourceAlbums
+        let cachedAssets = sourceAssets
+        loading = Task { [weak self] in
+            let result = await Self.group(cachedAssets, albums: cachedAlbums, excluding: excluded)
+            guard !Task.isCancelled, let self else { return }
+            self.sourceAlbums = result.originals
+            self.sourceAssets = result.assets
+            self.albums = result.albums
+            self.mediaTypes = result.types
+            self.isLoading = false
+            self.loading = nil
         }
     }
 
-    func replace(with albums: [MediaAlbum], assets: [PHAsset]) {
-        generation = UUID()
-        loadingRevision = nil
-        loadedRevision = PhotoLibraryRevision.shared.value
-        sourceAlbums = albums
-        sourceAssets = assets
-        applyKeptFilter()
-        isLoading = false
+    @concurrent private static func group(
+        _ cached: [PHAsset]?, albums: [MediaAlbum]?, excluding excluded: Set<String>
+    ) async -> (originals: [MediaAlbum], assets: [PHAsset], albums: [MediaAlbum], types: [MediaTypeCategory]) {
+        let originals = albums ?? PhotoService.fetchAlbumSnapshot()
+        let assets = cached ?? PhotoService.fetchAssetSnapshot()
+        let visible = excluded.isEmpty ? originals : originals.compactMap { album -> MediaAlbum? in
+            let items = album.assets.filter { !excluded.contains($0.localIdentifier) }
+            return items.isEmpty ? nil : MediaAlbum(collection: album.collection, assets: items)
+        }
+        var videos: [PHAsset] = []
+        var live: [PHAsset] = []
+        var others: [PHAsset] = []
+        for asset in assets {
+            if Task.isCancelled { break }
+            guard excluded.isEmpty || !excluded.contains(asset.localIdentifier) else { continue }
+            if asset.mediaType == .video { videos.append(asset) }
+            else if asset.mediaSubtypes.contains(.photoLive) { live.append(asset) }
+            else if asset.mediaType == .image { others.append(asset) }
+        }
+        let types = [
+            MediaTypeCategory(title: "Videos", assets: videos),
+            MediaTypeCategory(title: "Live Photos", assets: live),
+            MediaTypeCategory(title: "Other Media", assets: others)
+        ].filter { !$0.assets.isEmpty }
+        return (originals, assets, visible, types)
     }
 }

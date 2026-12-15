@@ -9,30 +9,24 @@ final class SwipeViewModel: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private let preloadCount = 5
     static let rememberKeptMediaKey = "rememberKeptMedia"
-    private static let keptIdentifiersKey = "keptMediaIdentifiers"
-    private var keptIdentifiers = Set(UserDefaults.standard.stringArray(forKey: keptIdentifiersKey) ?? [])
+    private let kept: KeptMediaFilter
     private var remembersKeptMedia: Bool {
         UserDefaults.standard.bool(forKey: Self.rememberKeptMediaKey)
-    }
-
-    private func saveKeptIdentifiers() {
-        UserDefaults.standard.set(Array(keptIdentifiers), forKey: Self.keptIdentifiersKey)
     }
 
     func clearKeptMediaAndReturnToLatest() async {
         let snapshot: [PHAsset] = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: PhotoService.shared.fetchAssetSnapshot())
+                continuation.resume(returning: PhotoService.fetchAssetSnapshot())
             }
         }
-        keptIdentifiers.removeAll()
-        saveKeptIdentifiers()
+        kept.clear()
         reset(with: snapshot)
         returnToLatest()
     }
 
-    private var assets: [PHAsset]
-    private var index = 0
+    private var assets = SwipeDeck<PHAsset>()
+    private var index: Int { assets.position }
     @Published private(set) var undoableAsset: PHAsset?
 
     enum DeletionAction {
@@ -78,19 +72,28 @@ final class SwipeViewModel: ObservableObject {
     @Published
     var previous: PHAsset?
 
-    init(deletionManager: DeletionManager) {
+    init(deletionManager: DeletionManager, kept: KeptMediaFilter, snapshot: [PHAsset]) {
         self.deletionManager = deletionManager
-
-        assets = []
-        reset(with: service.fetchAssetSnapshot())
-        deletionManager.$pendingAssets
-            .sink { [weak self] pending in
-                self?.pendingAssetsChanged(pending)
+        self.kept = kept
+        reset(with: snapshot)
+        deletionManager.added
+            .sink { [weak self] additions in
+                guard let self else { return }
+                self.undoableAsset = nil
+                if additions.count == 1, additions.first?.localIdentifier == self.current?.localIdentifier {
+                    self.assets.removeCurrent()
+                } else {
+                    let ids = Set(additions.map(\.localIdentifier))
+                    self.assets.removeAll { ids.contains($0.localIdentifier) }
+                }
+                self.load(index: self.index)
             }
             .store(in: &subscriptions)
-        deletionManager.$confirmedDeletedIdentifiers
-            .sink { [weak self] identifiers in
-                self?.removeFromBrowsing(identifiers)
+        deletionManager.removed
+            .sink { [weak self] ids in
+                if let id = self?.undoableAsset?.localIdentifier, ids.contains(id) {
+                    self?.undoableAsset = nil
+                }
             }
             .store(in: &subscriptions)
         deletionManager.restoredPendingAssets
@@ -105,48 +108,29 @@ final class SwipeViewModel: ObservableObject {
         let additions = restored.filter {
             !existing.contains($0.localIdentifier)
                 && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
-                && (!remembersKeptMedia || !keptIdentifiers.contains($0.localIdentifier))
+                && (!remembersKeptMedia || !kept.identifiers.contains($0.localIdentifier))
         }
         guard !additions.isEmpty else { return }
         let anchor = current?.localIdentifier
         let wasEmpty = assets.isEmpty
-        assets.append(contentsOf: additions)
-        assets.sort { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+        assets.reset((Array(assets) + additions).sorted {
+            ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+        })
         let restoredIndex = assets.firstIndex { $0.localIdentifier == anchor }
         load(index: restoredIndex ?? (wasEmpty ? 0 : assets.count))
     }
 
-    private func pendingAssetsChanged(_ pending: [PHAsset]) {
-        let identifiers = Set(pending.map(\.localIdentifier))
-        if let undoableAsset {
-            let previousIdentifiers = Set(deletionManager.pendingAssets.map(\.localIdentifier))
-            if !identifiers.contains(undoableAsset.localIdentifier)
-                || !identifiers.isSubset(of: previousIdentifiers) {
-                self.undoableAsset = nil
-            }
-        }
-        removeFromBrowsing(identifiers)
-    }
-
-    private func removeFromBrowsing(_ identifiers: Set<String>) {
-        guard assets.contains(where: { identifiers.contains($0.localIdentifier) }) else { return }
-        // Count surviving items before the cursor, preserving the current asset
-        // or advancing to the next survivor when the current asset is removed.
-        let restoredIndex = assets.prefix(index).filter {
-            !identifiers.contains($0.localIdentifier)
-        }.count
-        assets.removeAll { identifiers.contains($0.localIdentifier) }
-        load(index: restoredIndex)
-    }
-
     func reset(with assets: [PHAsset]) {
-        let pendingIdentifiers = Set(
-            deletionManager.pendingAssets.map(\.localIdentifier)
-        )
-        self.assets = assets.filter {
-            !pendingIdentifiers.contains($0.localIdentifier)
-                && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
-                && (!remembersKeptMedia || !keptIdentifiers.contains($0.localIdentifier))
+        let remember = remembersKeptMedia
+        let deleted = deletionManager.confirmedDeletedIdentifiers
+        if deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
+            self.assets.reset(assets)
+        } else {
+            self.assets.reset(assets.filter {
+                !deletionManager.isPending($0)
+                    && !deleted.contains($0.localIdentifier)
+                    && (!remember || !kept.identifiers.contains($0.localIdentifier))
+            })
         }
         let anchor = current?.localIdentifier
         defer {
@@ -173,17 +157,16 @@ final class SwipeViewModel: ObservableObject {
             return
         }
 
+        assets.move(to: index)
         defer { savePosition() }
 
         if index >= assets.count {
-            self.index = index
             current = nil
             next = nil
             previous = assets.last
             return
         }
 
-        self.index = index
         current = assets[index]
 
         if index > 0 {
@@ -217,9 +200,8 @@ final class SwipeViewModel: ObservableObject {
         }
 
         undoableAsset = nil
-        if remembersKeptMedia, let current,
-           keptIdentifiers.insert(current.localIdentifier).inserted {
-            saveKeptIdentifiers()
+        if remembersKeptMedia, let current {
+            kept.keep(current.localIdentifier)
         }
         load(index: index + 1)
     }
@@ -231,9 +213,7 @@ final class SwipeViewModel: ObservableObject {
 
         undoableAsset = nil
         let previousIdentifier = assets[index - 1].localIdentifier
-        if keptIdentifiers.remove(previousIdentifier) != nil {
-            saveKeptIdentifiers()
-        }
+        kept.forget(previousIdentifier)
         load(index: index - 1)
     }
 
@@ -241,9 +221,8 @@ final class SwipeViewModel: ObservableObject {
         guard undoableAsset?.localIdentifier == identifier,
               let asset = deletionManager.undoSwipeDeletion(of: identifier) else { return }
 
-        let restoredIndex = min(index, assets.count)
-        assets.insert(asset, at: restoredIndex)
-        load(index: restoredIndex)
+        assets.restoreCurrent(asset)
+        load(index: index)
     }
 
     func markCurrentForDeletion() {
@@ -251,9 +230,7 @@ final class SwipeViewModel: ObservableObject {
             return
         }
 
-        if keptIdentifiers.remove(current.localIdentifier) != nil {
-            saveKeptIdentifiers()
-        }
+        kept.forget(current.localIdentifier)
         deletionManager.add(current, source: .swipe)
         undoableAsset = current
     }

@@ -10,7 +10,9 @@ final class DeletionManager: ObservableObject {
     private var isDeleting = false
 
     @Published private(set) var deletedMediaBytes: Int64
-    private static let pendingAssetsKey = "pendingDeletionAssets"
+    private let store: ReviewStore?
+    let added = PassthroughSubject<[PHAsset], Never>()
+    let removed = PassthroughSubject<Set<String>, Never>()
 
     enum Source: String, Codable {
         case swipe
@@ -18,8 +20,11 @@ final class DeletionManager: ObservableObject {
         case category
     }
 
-    @Published
     private(set) var pendingAssets: [PHAsset] = []
+
+    func isPending(_ asset: PHAsset) -> Bool {
+        sourceByAssetIdentifier[asset.localIdentifier] != nil
+    }
 
     @Published
     private(set) var deletedMediaCount: Int
@@ -33,47 +38,14 @@ final class DeletionManager: ObservableObject {
 
     private var sourceByAssetIdentifier: [String: Source] = [:]
 
-    private struct PendingEntry: Codable {
-        let identifier: String
-        let source: Source
-    }
-
-    init() {
-        deletedMediaCount = UserDefaults.standard.integer(
-            forKey: Self.deletedMediaCountKey
-        )
+    init(store: ReviewStore? = nil, pending: [(PHAsset, Source)] = []) {
+        self.store = store
+        deletedMediaCount = UserDefaults.standard.integer(forKey: Self.deletedMediaCountKey)
         deletedMediaBytes = (UserDefaults.standard.object(forKey: Self.deletedMediaBytesKey) as? NSNumber)?.int64Value ?? 0
-        restorePendingAssets()
-    }
-
-    private func restorePendingAssets() {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard status == .authorized || status == .limited,
-              let data = UserDefaults.standard.data(forKey: Self.pendingAssetsKey),
-              let entries = try? JSONDecoder().decode([PendingEntry].self, from: data),
-              !entries.isEmpty else { return }
-
-        let result = PHAsset.fetchAssets(withLocalIdentifiers: entries.map(\.identifier), options: nil)
-        var available: [String: PHAsset] = [:]
-        result.enumerateObjects { asset, _, _ in
-            available[asset.localIdentifier] = asset
+        pendingAssets = pending.map { $0.0 }
+        for (asset, source) in pending {
+            sourceByAssetIdentifier[asset.localIdentifier] = source
         }
-        // Photos fetch results need not follow the saved order.
-        for entry in entries {
-            guard let asset = available.removeValue(forKey: entry.identifier) else { continue }
-            sourceByAssetIdentifier[entry.identifier] = entry.source
-            pendingAssets.append(asset)
-        }
-        savePendingAssets()
-    }
-
-    private func savePendingAssets() {
-        let entries = pendingAssets.compactMap { asset -> PendingEntry? in
-            guard let source = sourceByAssetIdentifier[asset.localIdentifier] else { return nil }
-            return PendingEntry(identifier: asset.localIdentifier, source: source)
-        }
-        guard let data = try? JSONEncoder().encode(entries) else { return }
-        UserDefaults.standard.set(data, forKey: Self.pendingAssetsKey)
     }
 
     func add(_ asset: PHAsset, source: Source) {
@@ -81,15 +53,17 @@ final class DeletionManager: ObservableObject {
     }
 
     func add(_ assets: [PHAsset], source: Source) {
-        var identifiers = Set(pendingAssets.map(\.localIdentifier))
-        let additions = assets.filter { identifiers.insert($0.localIdentifier).inserted }
-        guard !additions.isEmpty else { return }
-        for asset in additions {
-            sourceByAssetIdentifier[asset.localIdentifier] = source
+        let additions = assets.filter { asset in
+            let id = asset.localIdentifier
+            guard sourceByAssetIdentifier[id] == nil, !confirmedDeletedIdentifiers.contains(id) else { return false }
+            sourceByAssetIdentifier[id] = source
+            return true
         }
-        // Publish once for the entire selection instead of rebuilding UI per item.
+        guard !additions.isEmpty else { return }
+        objectWillChange.send()
         pendingAssets.append(contentsOf: additions)
-        savePendingAssets()
+        store?.submit(.enqueue(additions.map { .init(identifier: $0.localIdentifier, source: source.rawValue) }))
+        added.send(additions)
         ActionFeedback.light()
     }
 
@@ -110,19 +84,15 @@ final class DeletionManager: ObservableObject {
         guard !isDeleting else { return [] }
         let removed = pendingAssets.filter { identifiers.contains($0.localIdentifier) }
         guard !removed.isEmpty else { return [] }
+        objectWillChange.send()
         pendingAssets.removeAll { identifiers.contains($0.localIdentifier) }
         for asset in removed {
             sourceByAssetIdentifier[asset.localIdentifier] = nil
         }
-        savePendingAssets()
+        store?.submit(.remove(removed.map(\.localIdentifier)))
+        self.removed.send(identifiers)
         ActionFeedback.light()
         return removed
-    }
-
-    func clearPendingAssets() {
-        pendingAssets.removeAll()
-        sourceByAssetIdentifier.removeAll()
-        savePendingAssets()
     }
 
     func deleteAll(
@@ -159,11 +129,13 @@ final class DeletionManager: ObservableObject {
                         self.deletedMediaBytes,
                         forKey: Self.deletedMediaBytesKey
                     )
+                    self.objectWillChange.send()
                     self.pendingAssets.removeAll { deletedIdentifiers.contains($0.localIdentifier) }
                     for identifier in deletedIdentifiers {
                         self.sourceByAssetIdentifier[identifier] = nil
                     }
-                    self.savePendingAssets()
+                    self.store?.submit(.remove(Array(deletedIdentifiers)))
+                    self.removed.send(deletedIdentifiers)
                     ActionFeedback.success()
                 }
                 completion(result)

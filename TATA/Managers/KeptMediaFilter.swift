@@ -1,22 +1,43 @@
-import Combine
 import Foundation
 
-enum KeptMediaFilter {
+@MainActor
+final class KeptMediaFilter {
     static let enabledKey = "excludeKeptMediaFromTimelineAndCategories"
+    private let store: ReviewStore
+    private(set) var identifiers: Set<String>
+    private var revision = 0
 
-    static var excludedIdentifiers: Set<String> {
-        let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: "rememberKeptMedia") else { return [] }
-        guard defaults.object(forKey: enabledKey) as? Bool ?? true else { return [] }
-        return Set(defaults.stringArray(forKey: "keptMediaIdentifiers") ?? [])
+    init(store: ReviewStore, identifiers: Set<String>) {
+        self.store = store
+        self.identifiers = identifiers
     }
 
-    static var changes: AnyPublisher<Set<String>, Never> {
-        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .map { _ in excludedIdentifiers }
-            .prepend(excludedIdentifiers)
-            .removeDuplicates()
-            .eraseToAnyPublisher()
+    var visibleRevision: Int? {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: SwipeViewModel.rememberKeptMediaKey),
+              defaults.object(forKey: Self.enabledKey) as? Bool ?? true else { return nil }
+        return revision
+    }
+
+    var excludedIdentifiers: Set<String> {
+        visibleRevision == nil ? [] : identifiers
+    }
+
+    func keep(_ id: String) {
+        guard identifiers.insert(id).inserted else { return }
+        revision += 1
+        store.submit(.keep(id))
+    }
+
+    func forget(_ id: String) {
+        guard identifiers.remove(id) != nil else { return }
+        revision += 1
+        store.submit(.forget(id))
+    }
+
+    func clear() {
+        identifiers.removeAll()
+        revision += 1
+        store.submit(.clearKept)
     }
 }

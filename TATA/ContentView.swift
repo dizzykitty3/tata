@@ -3,6 +3,92 @@ import Combine
 import Photos
 
 struct ContentView: View {
+    @State private var session: LibrarySession?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let session {
+                LibraryTabs(session: session)
+            } else if failed {
+                ContentUnavailableView {
+                    Label("Unable to Load Review History", systemImage: "exclamationmark.triangle")
+                } actions: {
+                    Button("Try Again") { attempt += 1 }
+                }
+            } else {
+                ProgressView("Loading Media Library…")
+            }
+        }
+        .task(id: attempt) {
+            guard session == nil else { return }
+            failed = false
+            do {
+                let snapshot = try await LibrarySession.fetch()
+                try Task.checkCancellation()
+                session = LibrarySession(snapshot)
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
+@MainActor
+private final class LibrarySession {
+    let store: ReviewStore
+    let deletion: DeletionManager
+    let swipe: SwipeViewModel
+    let timeline: TimelineViewModel
+    let categories: CategoriesViewModel
+
+    nonisolated struct Snapshot: Sendable {
+        let store: ReviewStore
+        let kept: Set<String>
+        let pending: [(PHAsset, DeletionManager.Source)]
+        let assets: [PHAsset]
+    }
+
+    @concurrent static func fetch() async throws -> Snapshot {
+        let url = URL.applicationSupportDirectory.appending(path: "Reviews.sqlite")
+        let store = try ReviewStore(url: url, defaults: .standard)
+        let history = try store.snapshot()
+        let assets = PhotoService.fetchAssetSnapshot()
+        var available = [String: PHAsset]()
+        if !history.pending.isEmpty {
+            let result = PHAsset.fetchAssets(withLocalIdentifiers: history.pending.map(\.identifier), options: nil)
+            result.enumerateObjects { asset, _, _ in
+                available[asset.localIdentifier] = asset
+            }
+        }
+        let pending = history.pending.compactMap { entry -> (PHAsset, DeletionManager.Source)? in
+            guard let asset = available[entry.identifier],
+                  let source = DeletionManager.Source(rawValue: entry.source) else { return nil }
+            return (asset, source)
+        }
+        if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized {
+            let missing = history.pending.map(\.identifier).filter { available[$0] == nil }
+            if !missing.isEmpty { store.submit(.remove(missing)) }
+        }
+        return Snapshot(store: store, kept: history.kept, pending: pending, assets: assets)
+    }
+
+    init(_ snapshot: Snapshot) {
+        store = snapshot.store
+        let kept = KeptMediaFilter(store: store, identifiers: snapshot.kept)
+        deletion = DeletionManager(store: store, pending: snapshot.pending)
+        swipe = SwipeViewModel(deletionManager: deletion, kept: kept, snapshot: snapshot.assets)
+        timeline = TimelineViewModel(kept: kept)
+        categories = CategoriesViewModel(kept: kept)
+        timeline.replace(with: snapshot.assets)
+        categories.replace(with: snapshot.assets)
+    }
+}
+
+private struct LibraryTabs: View {
+    let store: ReviewStore
+
     private enum AppTab: Hashable {
         case swipe
         case date
@@ -10,16 +96,16 @@ struct ContentView: View {
         case settings
     }
 
-    @StateObject
+    @ObservedObject
     private var deletionManager: DeletionManager
 
-    @StateObject
+    @ObservedObject
     private var swipeModel: SwipeViewModel
 
-    @StateObject
+    @ObservedObject
     private var timelineModel: TimelineViewModel
 
-    @StateObject
+    @ObservedObject
     private var categoriesModel: CategoriesViewModel
 
     @AppStorage(MediaAction.storageKey) private var actionOrder = MediaAction.defaultOrder
@@ -53,16 +139,12 @@ struct ContentView: View {
     @Environment(\.scenePhase)
     private var scenePhase
 
-    init() {
-        let deletionManager = DeletionManager()
-        _deletionManager = StateObject(wrappedValue: deletionManager)
-        _swipeModel = StateObject(
-            wrappedValue: SwipeViewModel(
-                deletionManager: deletionManager
-            )
-        )
-        _timelineModel = StateObject(wrappedValue: TimelineViewModel())
-        _categoriesModel = StateObject(wrappedValue: CategoriesViewModel())
+    init(session: LibrarySession) {
+        store = session.store
+        deletionManager = session.deletion
+        swipeModel = session.swipe
+        timelineModel = session.timeline
+        categoriesModel = session.categories
     }
 
     var body: some View {
@@ -325,8 +407,7 @@ struct ContentView: View {
         dismissRefreshSuggestion()
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let assets = PhotoService.shared.fetchAssetSnapshot()
-            let albums = PhotoService.shared.fetchAlbumSnapshot()
+            let assets = PhotoService.fetchAssetSnapshot()
 
             DispatchQueue.main.async {
                 // A deletion may finish after this fetch started. Discard that
@@ -338,11 +419,8 @@ struct ContentView: View {
                     return
                 }
                 swipeModel.reset(with: assets)
-                timelineModel.reload(
-                    assets: assets,
-                    grouping: currentTimelineGrouping
-                )
-                categoriesModel.replace(with: albums, assets: assets)
+                timelineModel.replace(with: assets)
+                categoriesModel.replace(with: assets)
                 refreshGeneration += 1
                 isRefreshingMediaLibrary = false
 
@@ -357,18 +435,12 @@ struct ContentView: View {
         }
     }
 
-    private var currentTimelineGrouping: TimelineGrouping {
-        TimelineGrouping(
-            rawValue: UserDefaults.standard.string(
-                forKey: TimelineGrouping.storageKey
-            ) ?? TimelineGrouping.date.rawValue
-        ) ?? .date
-    }
-
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
         switch newPhase {
         case .background:
             backgroundedAt = .now
+            do { try store.flush() }
+            catch { NSLog("Unable to save review history: %@", String(describing: error)) }
             dismissRefreshSuggestion()
         case .active:
             checkInitialLatestSuggestion()

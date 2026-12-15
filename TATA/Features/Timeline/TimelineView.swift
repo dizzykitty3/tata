@@ -19,7 +19,9 @@ struct TimelineView: View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 Group {
-                    if model.sections.isEmpty {
+                    if model.isLoading {
+                        ProgressView("Loading Timeline…")
+                    } else if model.sections.isEmpty {
                         ContentUnavailableView(
                             "No Media",
                             systemImage: "calendar.badge.exclamationmark",
@@ -80,7 +82,7 @@ struct TimelineView: View {
             model.loadIfNeeded(grouping: grouping)
         }
         .onChange(of: timelineGrouping) {
-            model.reload(grouping: grouping)
+            model.loadIfNeeded(grouping: grouping)
         }
     }
 
@@ -186,16 +188,13 @@ private struct TimelineRow: View {
     }
 
     private var mediaSummary: String {
-        let pendingIdentifiers = Set(
-            deletionManager.pendingAssets.map(\.localIdentifier)
-        )
-        let visibleAssets = period.assets.filter {
-            !pendingIdentifiers.contains($0.localIdentifier)
-        }
         var components: [String] = []
-
-        let photoCount = visibleAssets.filter { $0.mediaType == .image }.count
-        let videoCount = visibleAssets.filter { $0.mediaType == .video }.count
+        var photoCount = 0
+        var videoCount = 0
+        for asset in period.assets where !deletionManager.isPending(asset) {
+            if asset.mediaType == .image { photoCount += 1 }
+            if asset.mediaType == .video { videoCount += 1 }
+        }
 
         if photoCount > 0 {
             components.append("\(photoCount) photos")
@@ -305,12 +304,8 @@ struct MediaGridView: View {
     }
 
     private var visibleAssets: [PHAsset] {
-        let pendingIdentifiers = Set(
-            deletionManager.pendingAssets.map(\.localIdentifier)
-        )
-        return assets.filter {
-            !pendingIdentifiers.contains($0.localIdentifier)
-        }
+        guard !deletionManager.pendingAssets.isEmpty else { return assets }
+        return assets.filter { !deletionManager.isPending($0) }
     }
 
     private var selectedAssets: [PHAsset] {

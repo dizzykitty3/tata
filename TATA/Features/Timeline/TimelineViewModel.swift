@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import Photos
 
-enum TimelineGrouping: String, CaseIterable, Identifiable {
+nonisolated enum TimelineGrouping: String, CaseIterable, Identifiable {
     case hour
     case date
     case week
@@ -20,7 +20,7 @@ enum TimelineGrouping: String, CaseIterable, Identifiable {
     }
 }
 
-struct TimelineMediaPeriod: Identifiable {
+nonisolated struct TimelineMediaPeriod: Identifiable {
     let date: Date
     let assets: [PHAsset]
 
@@ -37,7 +37,7 @@ struct TimelineMediaPeriod: Identifiable {
     }
 }
 
-struct TimelineMediaSection: Identifiable {
+nonisolated struct TimelineMediaSection: Identifiable {
     let date: Date
     let periods: [TimelineMediaPeriod]
 
@@ -50,66 +50,81 @@ struct TimelineMediaSection: Identifiable {
 final class TimelineViewModel: ObservableObject {
     @Published private(set) var sections: [TimelineMediaSection] = []
 
-    private var sourceAssets: [PHAsset] = []
-    private var keptSubscription: AnyCancellable?
+    @Published private(set) var isLoading = true
+    private var sourceAssets: [PHAsset]?
+    private let kept: KeptMediaFilter
+    private var filteredRevision: Int?
     private var loadedRevision: Int?
     private var loadedGrouping: TimelineGrouping?
-    private let calendar = Calendar.autoupdatingCurrent
+    private var loading: Task<Void, Never>?
 
-    func loadIfNeeded(grouping: TimelineGrouping) {
-        guard loadedRevision != PhotoLibraryRevision.shared.value || loadedGrouping != grouping else { return }
-        reload(grouping: grouping)
+    init(kept: KeptMediaFilter) {
+        self.kept = kept
     }
 
-    init() {
-        reload(grouping: .date)
-        keptSubscription = KeptMediaFilter.changes.dropFirst().sink { [weak self] _ in
-            guard let self else { return }
-            self.reload(assets: self.sourceAssets, grouping: self.loadedGrouping ?? .date)
-        }
-    }
-
-    func reload(grouping: TimelineGrouping) {
-        reload(
-            assets: PhotoService.shared.fetchAssetSnapshot(),
-            grouping: grouping
-        )
-    }
-
-    func reload(assets: [PHAsset], grouping: TimelineGrouping) {
+    func replace(with assets: [PHAsset]) {
+        loading?.cancel()
         sourceAssets = assets
         loadedRevision = PhotoLibraryRevision.shared.value
+        loadedGrouping = nil
+        sections = []
+        isLoading = true
+    }
+
+    func loadIfNeeded(grouping: TimelineGrouping) {
+        let revision = PhotoLibraryRevision.shared.value
+        if loadedRevision != revision { sourceAssets = nil }
+        else if loadedGrouping == grouping, filteredRevision == kept.visibleRevision { return }
+
+        loading?.cancel()
+        loadedRevision = revision
         loadedGrouping = grouping
-        let excluded = KeptMediaFilter.excludedIdentifiers
-        let datedAssets = assets.filter { !excluded.contains($0.localIdentifier) }.compactMap { asset -> (Date, PHAsset)? in
-
-            guard let creationDate = asset.creationDate else {
-                return nil
-            }
-
-            return (periodStart(for: creationDate, grouping: grouping), asset)
+        filteredRevision = kept.visibleRevision
+        isLoading = true
+        let cached = sourceAssets
+        let excluded = kept.excludedIdentifiers
+        loading = Task { [weak self] in
+            let result = await Self.group(cached, excluding: excluded, by: grouping)
+            guard !Task.isCancelled, let self else { return }
+            self.sourceAssets = result.assets
+            self.sections = result.sections
+            self.isLoading = false
         }
-        let assetsByPeriod = Dictionary(grouping: datedAssets, by: \.0)
-        let periods = assetsByPeriod.map { date, assets in
-            TimelineMediaPeriod(date: date, assets: assets.map(\.1))
+    }
+
+    @concurrent private static func group(
+        _ cached: [PHAsset]?, excluding excluded: Set<String>, by grouping: TimelineGrouping
+    ) async -> (assets: [PHAsset], sections: [TimelineMediaSection]) {
+        let assets = cached ?? PhotoService.fetchAssetSnapshot()
+        let calendar = Calendar.current
+        var assetsByPeriod: [Date: [PHAsset]] = [:]
+        for asset in assets {
+            if Task.isCancelled { return ([], []) }
+            guard excluded.isEmpty || !excluded.contains(asset.localIdentifier),
+                  let date = asset.creationDate else { continue }
+            let start = periodStart(for: date, grouping: grouping, calendar: calendar)
+            assetsByPeriod[start, default: []].append(asset)
         }
+        let periods = assetsByPeriod.map { TimelineMediaPeriod(date: $0.key, assets: $0.value) }
         let periodsBySection = Dictionary(
             grouping: periods,
-            by: { sectionStart(for: $0.date, grouping: grouping) }
+            by: { sectionStart(for: $0.date, grouping: grouping, calendar: calendar) }
         )
 
-        sections = periodsBySection.map { date, periods in
+        let sections = periodsBySection.map { date, periods in
             TimelineMediaSection(
                 date: date,
                 periods: periods.sorted { $0.date > $1.date }
             )
         }
         .sorted { $0.date > $1.date }
+        return (assets, sections)
     }
 
-    private func periodStart(
+    nonisolated private static func periodStart(
         for date: Date,
-        grouping: TimelineGrouping
+        grouping: TimelineGrouping,
+        calendar: Calendar
     ) -> Date {
         switch grouping {
         case .hour:
@@ -127,9 +142,10 @@ final class TimelineViewModel: ObservableObject {
         }
     }
 
-    private func sectionStart(
+    nonisolated private static func sectionStart(
         for date: Date,
-        grouping: TimelineGrouping
+        grouping: TimelineGrouping,
+        calendar: Calendar
     ) -> Date {
         switch grouping {
         case .hour:
