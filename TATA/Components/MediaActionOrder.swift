@@ -10,7 +10,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
     var isRequired: Bool { self == .playback || self == .pendingDeletions }
 
     func isVisible(hidden: String) -> Bool {
-        isRequired || !hidden.split(separator: ",").contains(Substring(rawValue))
+        self == .removeFromPendingDeletions || isRequired || !hidden.split(separator: ",").contains(Substring(rawValue))
     }
 
     static func visibleActions(order: String, hidden: String) -> [MediaAction] {
@@ -72,10 +72,14 @@ struct MediaActionOrderView: View {
 
     @State private var isConfirmingRestoreDefaults = false
 
+    private var configurableActions: [MediaAction] {
+        MediaAction.ordered(storedOrder).filter { $0 != .removeFromPendingDeletions }
+    }
+
     var body: some View {
         List {
             Section {
-                ForEach(MediaAction.ordered(storedOrder)) { action in
+                ForEach(configurableActions) { action in
                     Toggle(isOn: Binding(
                         get: { action.isVisible(hidden: hiddenActions) },
                         set: { isVisible in
@@ -95,7 +99,7 @@ struct MediaActionOrderView: View {
                 }
                 .onMove { source, destination in
                     ActionFeedback.light()
-                    var actions = MediaAction.ordered(storedOrder)
+                    var actions = configurableActions
                     actions.move(fromOffsets: source, toOffset: destination)
                     storedOrder = actions.map(\.rawValue).joined(separator: ",")
                 }
@@ -105,8 +109,6 @@ struct MediaActionOrderView: View {
 
             Section {
                 Toggle("Show Unavailable Buttons", isOn: $showUnavailable)
-            } footer: {
-                Text("Keep selected buttons visible and dim them when their actions are unavailable.")
             }
 
             Section {

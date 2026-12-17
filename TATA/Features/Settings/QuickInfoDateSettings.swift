@@ -16,28 +16,59 @@ private enum DateOrder: String, CaseIterable {
     }
 }
 
-struct QuickInfoDatePreferences: DynamicProperty {
-    static func initializeFromSystem() {
-        let defaults = UserDefaults.standard
-        guard defaults.object(forKey: "quickInfoDateOrder") == nil else { return }
+struct SystemQuickInfoFormat {
+    private let full: DateFormatter
+    private let partial: DateFormatter
+
+    init(locale: Locale? = nil) {
         let formatter = DateFormatter()
+        if let locale { formatter.locale = locale }
         formatter.dateStyle = .short
-        let fields = (formatter.dateFormat ?? "").replacingOccurrences(
-            of: "'[^']*'", with: "", options: .regularExpression)
-        let order: DateOrder
-        switch fields.first(where: { "yYMLd".contains($0) }) {
-        case "d": order = .dayFirst
-        case "M", "L": order = .monthFirst
-        default: order = .yearFirst
+        full = formatter
+
+        let short = DateFormatter()
+        if let locale { short.locale = locale }
+        // Preserve the user's separators, field order and padding when hiding the year.
+        let pattern = formatter.dateFormat ?? ""
+        let withoutYear = pattern.replacingOccurrences(
+            of: #"^[^MdL]*[yY]+[^MdL]*|[^MdL]*[yY]+[^MdL]*$"#, with: "", options: .regularExpression)
+        if withoutYear.contains("d") && (withoutYear.contains("M") || withoutYear.contains("L")) {
+            short.dateFormat = withoutYear
+        } else {
+            short.setLocalizedDateFormatFromTemplate("Md")
         }
-        let separator = ["-", "/", "."].first(where: { fields.contains($0) }) ?? "-"
-        defaults.set(separator, forKey: "quickInfoDateSeparator")
-        defaults.set(order.rawValue, forKey: "quickInfoDateOrder")
-        defaults.set(formatter.dateFormat, forKey: "quickInfoInitialPattern")
-        defaults.set(order.rawValue, forKey: "quickInfoInitialOrder")
-        defaults.set(separator, forKey: "quickInfoInitialSeparator")
+        partial = short
     }
 
+    func string(from date: Date, showsCurrentYear: Bool, now: Date = .now) -> String {
+        let includeYear = showsCurrentYear || !full.calendar.isDate(date, equalTo: now, toGranularity: .year)
+        return (includeYear ? full : partial).string(from: date)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var systemQuickInfoFormat = SystemQuickInfoFormat()
+}
+
+struct SystemQuickInfoFormatObserver: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var format = SystemQuickInfoFormat()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.systemQuickInfoFormat, format)
+            .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
+                format = SystemQuickInfoFormat()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { format = SystemQuickInfoFormat() }
+            }
+    }
+}
+
+struct QuickInfoDatePreferences: DynamicProperty {
+    @Environment(\.systemQuickInfoFormat) private var systemFormat
+    @AppStorage("quickInfoDateUsesSystem") var usesSystem = true
     @AppStorage("quickInfoDateOrder") fileprivate var order = DateOrder.yearFirst
     @AppStorage("quickInfoDateSeparator") var separator = "-"
     @AppStorage("quickInfoAbbreviateMonth") var abbreviateMonth = false
@@ -45,7 +76,9 @@ struct QuickInfoDatePreferences: DynamicProperty {
     @AppStorage("quickInfoShowTime") var showTime = false
 
     func display(_ date: Date) -> String {
-        let dateText = formattedDate(date)
+        let dateText = usesSystem
+            ? systemFormat.string(from: date, showsCurrentYear: showCurrentYear)
+            : customDate(date)
         guard showTime else { return dateText }
 
         let formatter = DateFormatter()
@@ -53,7 +86,7 @@ struct QuickInfoDatePreferences: DynamicProperty {
         return "\(dateText) \(formatter.string(from: date))"
     }
 
-    private func formattedDate(_ date: Date) -> String {
+    private func customDate(_ date: Date) -> String {
         let formatter = DateFormatter()
         if abbreviateMonth {
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -62,14 +95,6 @@ struct QuickInfoDatePreferences: DynamicProperty {
         let includeYear = showCurrentYear || !formatter.calendar.isDate(date, equalTo: .now, toGranularity: .year)
         if abbreviateMonth {
             formatter.dateFormat = includeYear ? "MMM d, yyyy" : "MMM d"
-            return formatter.string(from: date)
-        }
-        let defaults = UserDefaults.standard
-        if order.rawValue == defaults.string(forKey: "quickInfoInitialOrder"),
-           separator == defaults.string(forKey: "quickInfoInitialSeparator"),
-           let pattern = defaults.string(forKey: "quickInfoInitialPattern") {
-            formatter.dateFormat = includeYear ? pattern : pattern.replacingOccurrences(
-                of: #"^[^MdL]*[yY]+[^MdL]*|[^MdL]*[yY]+[^MdL]*$"#, with: "", options: .regularExpression)
             return formatter.string(from: date)
         }
         formatter.dateFormat = order.fields(includeYear: includeYear, month: "MM").joined(separator: separator)
@@ -110,14 +135,20 @@ private struct QuickInfoDateFormatSection: View {
     private var preferences = QuickInfoDatePreferences()
 
     var body: some View {
-        Section("Date Format") {
-            Toggle("Use Abbreviated Month Names", isOn: preferences.$abbreviateMonth)
-            if !preferences.abbreviateMonth {
-                Picker("Date Order", selection: preferences.$order) {
-                    ForEach(DateOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                Picker("Separator", selection: preferences.$separator) {
-                    ForEach(["-", "/", "."], id: \.self) { Text($0).tag($0) }
+        Section("Date & Time") {
+            Picker("Date Format", selection: preferences.$usesSystem) {
+                Text("System").tag(true)
+                Text("Custom").tag(false)
+            }
+            if !preferences.usesSystem {
+                Toggle("Use Abbreviated Month Names", isOn: preferences.$abbreviateMonth)
+                if !preferences.abbreviateMonth {
+                    Picker("Date Order", selection: preferences.$order) {
+                        ForEach(DateOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Separator", selection: preferences.$separator) {
+                        ForEach(["-", "/", "."], id: \.self) { Text($0).tag($0) }
+                    }
                 }
             }
             Toggle("Show Current Year", isOn: preferences.$showCurrentYear)
