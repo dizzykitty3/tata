@@ -16,6 +16,7 @@ struct SwipePlayer: View {
 
     @AppStorage(MediaAction.storageKey) private var actionOrder = MediaAction.defaultOrder
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
+    @AppStorage(MediaAction.skipKey) private var showSkip = false
     @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = ""
 
     @StateObject private var playbackControl = MediaPlaybackControl()
@@ -82,7 +83,7 @@ struct SwipePlayer: View {
     }
 
     private var availableSwipeActions: [MediaAction] {
-        MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions).filter { action in
+        MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions, showSkip: showSkip).filter { action in
             if action == .removeFromPendingDeletions { return false }
             if action == .undo { return swipeActionIsAvailable(action) }
             return showUnavailable || swipeActionIsAvailable(action)
@@ -94,7 +95,7 @@ struct SwipePlayer: View {
         case .playback, .mute:
             guard let asset = swipeModel.current else { return false }
             return asset.mediaType == .video || asset.mediaSubtypes.contains(.photoLive)
-        case .favorite, .share:
+        case .favorite, .share, .skip:
             return swipeModel.current != nil
         case .undo:
             return !swipeModel.history.isEmpty
@@ -110,7 +111,7 @@ struct SwipePlayer: View {
     @ViewBuilder
     private var swipeActions: some View {
         if !availableSwipeActions.isEmpty || showsRefreshSuggestion {
-            HStack(spacing: 0) {
+            let buttons = HStack(spacing: 0) {
                 ForEach(availableSwipeActions) { action in
                     if swipeActionIsAvailable(action) {
                         swipeAction(action)
@@ -119,6 +120,12 @@ struct SwipePlayer: View {
                     }
                 }
                 refreshSuggestion
+            }
+            ViewThatFits(in: .horizontal) {
+                buttons.fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { buttons }
+                    .scrollIndicators(.hidden)
+                    .frame(height: ActionButtonLayout.height)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -147,7 +154,7 @@ struct SwipePlayer: View {
         case .undo:
             if let step = swipeModel.history.last {
                 Button {
-                    if !showsHistory { swipeModel.deletionActions.send(.undo) }
+                    if !showsHistory { swipeModel.swipeActions.send(.undo) }
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.title3)
@@ -157,7 +164,7 @@ struct SwipePlayer: View {
                 .simultaneousGesture(LongPressGesture().onEnded { _ in
                     showsHistory = true
                 })
-                .accessibilityLabel(step.kind == .keep ? "Undo Keep" : "Undo Deletion")
+                .accessibilityLabel(step.kind.undoLabel)
                 .accessibilityHint("Touch and hold to review recent swipes.")
                 .accessibilityAction(named: "Show Swipe History") { showsHistory = true }
             }
@@ -177,8 +184,17 @@ struct SwipePlayer: View {
                 .accessibilityLabel("View Pending Deletions")
                     .accessibilityValue("\(deletionManager.pendingAssets.count) items")
             }
+        case .skip:
+            Button { swipeModel.swipeActions.send(.skip) } label: {
+                Image(systemName: action.symbol)
+                    .font(.title3)
+                    .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Skip")
+            .accessibilityHint("Move on without keeping or marking this item for deletion.")
         case .delete:
-            Button { swipeModel.deletionActions.send(.delete) } label: {
+            Button { swipeModel.swipeActions.send(.delete) } label: {
                     Image(systemName: MediaAction.delete.symbol)
                     .font(.title3)
                     .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
@@ -209,7 +225,7 @@ private struct SwipeHistoryView: View {
                                     .frame(width: 52, height: 52)
                                     .clipShape(.rect(cornerRadius: 8))
                                 VStack(alignment: .leading) {
-                                    Text(step.kind == .keep ? "Kept" : "Marked for Deletion")
+                                    Text(step.kind.rawValue)
                                     if let date = step.asset.creationDate {
                                         Text(date.formatted(date: .numeric, time: .shortened))
                                             .font(.caption)

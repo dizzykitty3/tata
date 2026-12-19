@@ -11,10 +11,12 @@ struct SwipeView: View {
     @State private var settledID: String?
     @State private var transition: Transition?
 
+    private enum TransitionAction { case forward, backward, delete, skip }
+
     private struct Transition {
         let id = UUID()
         let target: String?
-        let action: SwipeGesture.Direction?
+        let action: TransitionAction?
         let feedback: Bool
     }
 
@@ -172,11 +174,16 @@ struct SwipeView: View {
                     guard model.current != nil, tapToHideMediaUI, !isTransitioning else { return }
                     isUIHidden.toggle()
                 }
-                .onReceive(model.deletionActions) { action in
+                .onReceive(model.swipeActions) { action in
                     guard !isTransitioning, drag.direction == nil else { return }
                     switch action {
                     case .delete: requestDeletion(in: proxy.size)
                     case .undo: undoDecision()
+                    case .skip:
+                        guard model.current != nil else { return }
+                        ActionFeedback.light()
+                        drag.update(CGSize(width: -10, height: 0), in: proxy.size)
+                        complete(to: CGSize(width: -proxy.size.width, height: 0), action: .skip, speed: 400)
                     }
                 }
             }
@@ -257,7 +264,7 @@ struct SwipeView: View {
 
     private func undoDecision() {
         guard let step = model.history.last else { return }
-        if reduceMotion || step.kind == .keep {
+        if reduceMotion || step.kind != .delete {
             model.undo(through: step.id)
             return
         }
@@ -278,7 +285,7 @@ struct SwipeView: View {
         }
     }
 
-    private func complete(to destination: CGSize, action: SwipeGesture.Direction?,
+    private func complete(to destination: CGSize, action: TransitionAction?,
                           speed: CGFloat, feedback: Bool = true) {
         let step = Transition(target: model.current?.localIdentifier, action: action, feedback: feedback)
         transition = step
@@ -303,6 +310,7 @@ struct SwipeView: View {
             transition = nil
             if model.current?.localIdentifier == step.target {
                 switch step.action {
+                case .skip: model.skip()
                 case .forward: model.moveNext()
                 case .backward: model.movePrevious()
                 case .delete: model.markCurrentForDeletion(feedback: step.feedback)

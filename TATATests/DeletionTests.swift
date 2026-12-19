@@ -453,6 +453,78 @@ struct DeletionTests {
         #expect(manager.undoSwipeDeletions(["1"]))
     }
 
+    @Test func skipIsOptInAndReorderable() {
+        defer { cleanup() }
+        let order = "skip,delete"
+        #expect(!MediaAction.visibleActions(order: order, hidden: "").contains(.skip))
+        #expect(MediaAction.visibleActions(order: order, hidden: "", showSkip: true).first == .skip)
+    }
+
+    @Test func skippingDoesNotPersistAReviewAndSupportsBackAndUndo() throws {
+        defer { cleanup() }
+        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
+        model.skip()
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.skippedCount == 1)
+        #expect(model.reviewedCount == 0)
+        #expect(model.reviewTotal == 4)
+        #expect(try store.snapshot().kept.isEmpty)
+        #expect(pending.isEmpty)
+        model.movePrevious()
+        #expect(model.skippedCount == 0)
+        #expect(model.history.isEmpty)
+        model.skip()
+        let first = try #require(model.history.first)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        model.undo(through: first.id)
+        #expect(model.current?.localIdentifier == "1")
+        #expect(model.skippedCount == 0)
+        #expect(model.reviewedCount == 0)
+        #expect(try store.snapshot().kept.isEmpty)
+        #expect(pending.isEmpty)
+    }
+
+    @Test func reviewSkippedOnlyRevisitsSkippedItemsInOrder() {
+        defer { cleanup() }
+        model.moveNext()
+        model.skip()
+        model.markCurrentForDeletion()
+        model.skip()
+        #expect(model.isComplete)
+        #expect(model.skippedCount == 2)
+        #expect(model.reviewedCount == 2)
+        model.reviewSkipped()
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.next?.localIdentifier == "4")
+        #expect(model.reviewTotal == 4)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        #expect(model.isComplete)
+        #expect(model.skippedCount == 0)
+        #expect(model.reviewedCount == 4)
+        #expect(pending == ["3", "4"])
+        model.returnToLatest()
+        #expect(model.current?.localIdentifier == "1")
+    }
+
+    @Test func skippingEntireScopeDoesNotChangeLibraryPosition() {
+        defer { cleanup() }
+        model.moveNext()
+        let scope = model.startScope([assets[0], assets[3]])
+        scope.skip()
+        scope.skip()
+        #expect(scope.isComplete)
+        #expect(scope.reviewedCount == 0)
+        scope.reviewSkipped()
+        scope.reset(with: assets)
+        #expect(scope.current?.localIdentifier == "1")
+        #expect(scope.next?.localIdentifier == "4")
+        model.finishScope()
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.skippedCount == 0)
+    }
+
     @Test func emptyQueueSkipsSystemDeletion() async {
         defer { cleanup() }
         let result = await deleteAll()

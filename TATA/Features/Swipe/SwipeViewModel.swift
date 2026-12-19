@@ -50,7 +50,7 @@ final class SwipeViewModel: ObservableObject {
     }
 
     private func includes(_ asset: PHAsset) -> Bool {
-        scopeIDs?.contains(asset.localIdentifier) ?? true
+        (retryIDs ?? scopeIDs)?.contains(asset.localIdentifier) ?? true
     }
 
     private var remembersKeptMedia: Bool {
@@ -63,6 +63,8 @@ final class SwipeViewModel: ObservableObject {
                 continuation.resume(returning: PhotoService.fetchAssetSnapshot())
             }
         }
+        sessionSkipped.removeAll()
+        retryIDs = nil
         sessionKept.removeAll()
         sessionPending.removeAll()
         kept.clear()
@@ -73,7 +75,19 @@ final class SwipeViewModel: ObservableObject {
     private var assets = SwipeDeck<PHAsset>()
     private var index: Int { assets.position }
     struct Decision: Identifiable {
-        enum Kind { case keep, delete }
+        enum Kind: String {
+            case keep = "Kept"
+            case delete = "Marked for Deletion"
+            case skip = "Skipped"
+
+            var undoLabel: String {
+                switch self {
+                case .keep: "Undo Keep"
+                case .delete: "Undo Deletion"
+                case .skip: "Undo Skip"
+                }
+            }
+        }
         let id = UUID()
         let asset: PHAsset
         let kind: Kind
@@ -81,24 +95,27 @@ final class SwipeViewModel: ObservableObject {
     }
 
     // Session totals outlive the bounded undo history but never enter persistent storage.
+    private var sessionSkipped = Set<String>()
+    private var retryIDs: Set<String>?
     private var sessionKept = Set<String>()
     private var sessionPending = Set<String>()
 
     // Returning to a restored item can put already reviewed items ahead of the cursor.
-    private var keptAhead = Set<String>()
+    private var decisionsAhead = Set<String>()
 
     private func reconcileProgress() {
-        keptAhead.removeAll(keepingCapacity: true)
-        guard !sessionKept.isEmpty else { return }
-        for asset in assets.dropFirst(index) where sessionKept.contains(asset.localIdentifier) {
-            keptAhead.insert(asset.localIdentifier)
+        decisionsAhead.removeAll(keepingCapacity: true)
+        guard !sessionKept.isEmpty || !sessionSkipped.isEmpty else { return }
+        for asset in assets.dropFirst(index) where sessionKept.contains(asset.localIdentifier) || sessionSkipped.contains(asset.localIdentifier) {
+            decisionsAhead.insert(asset.localIdentifier)
         }
     }
 
+    var skippedCount: Int { sessionSkipped.count }
     var keptCount: Int { sessionKept.count }
     var reviewedCount: Int { keptCount + sessionPending.count }
-    var reviewTotal: Int { reviewedCount + assets.count - index - keptAhead.count }
-    var isComplete: Bool { current == nil && reviewedCount > 0 }
+    var reviewTotal: Int { reviewedCount + skippedCount + assets.count - index - decisionsAhead.count }
+    var isComplete: Bool { current == nil && (reviewedCount > 0 || skippedCount > 0) }
     var pendingReviewAssets: [PHAsset] {
         deletionManager.pendingAssets.filter { sessionPending.contains($0.localIdentifier) }
     }
@@ -112,13 +129,14 @@ final class SwipeViewModel: ObservableObject {
         history.append(decision)
     }
 
-    enum DeletionAction {
+    enum SwipeAction {
+        case skip
         case delete
         case undo
     }
 
     let scopeRequests = PassthroughSubject<(String, [PHAsset]), Never>()
-    let deletionActions = PassthroughSubject<DeletionAction, Never>()
+    let swipeActions = PassthroughSubject<SwipeAction, Never>()
     private struct Position: Codable {
         let identifier: String
         let date: Date?
@@ -131,22 +149,41 @@ final class SwipeViewModel: ObservableObject {
         return try? JSONDecoder().decode(Position.self, from: data)
     }
 
-    var canReturnToLatest: Bool { !assets.isEmpty && index > 0 }
+    var canReturnToLatest: Bool { retryIDs != nil || (!assets.isEmpty && index > 0) }
+
+    func reviewSkipped() {
+        guard isComplete, !sessionSkipped.isEmpty else { return }
+        let skipped = assets.filter { sessionSkipped.contains($0.localIdentifier) }
+        retryIDs = sessionSkipped
+        sessionSkipped.removeAll()
+        decisionsAhead.removeAll()
+        history.removeAll()
+        assets.reset(skipped)
+        load(index: 0)
+    }
 
     func returnToLatest() {
         if canReturnToLatest {
             history.removeAll()
+            sessionSkipped.removeAll()
             sessionKept.removeAll()
             sessionPending.removeAll()
-            keptAhead.removeAll()
+            decisionsAhead.removeAll()
+        }
+        if retryIDs != nil {
+            retryIDs = nil
+            reset(with: librarySnapshot)
         }
         load(index: 0)
     }
 
     private func savePosition() {
-        guard !isScoped, let anchor = current ?? assets.last else { return }
+        guard !isScoped else { return }
+        let resume = current == nil && !sessionSkipped.isEmpty
+            ? assets.firstIndex { sessionSkipped.contains($0.localIdentifier) } : nil
+        guard let anchor = current ?? resume.map({ assets[$0] }) ?? assets.last else { return }
         let position = Position(identifier: anchor.localIdentifier, date: anchor.creationDate,
-                                index: index, atEnd: current == nil)
+                                index: resume ?? index, atEnd: current == nil && resume == nil)
         if let data = try? JSONEncoder().encode(position) {
             deletionManager.defaults.set(data, forKey: Self.positionKey)
         }
@@ -177,8 +214,9 @@ final class SwipeViewModel: ObservableObject {
                 } else {
                     self.history.removeAll()
                     for asset in additions {
+                        self.sessionSkipped.remove(asset.localIdentifier)
                         self.sessionKept.remove(asset.localIdentifier)
-                        self.keptAhead.remove(asset.localIdentifier)
+                        self.decisionsAhead.remove(asset.localIdentifier)
                     }
                 }
                 if additions.count == 1, additions.first?.localIdentifier == self.current?.localIdentifier {
@@ -246,11 +284,16 @@ final class SwipeViewModel: ObservableObject {
             sessionKept.formIntersection(assets.lazy.map(\.localIdentifier))
             sessionKept.subtract(deletionManager.pendingAssets.map(\.localIdentifier))
         }
+        if !sessionSkipped.isEmpty {
+            sessionSkipped.formIntersection(assets.lazy.map(\.localIdentifier))
+            sessionSkipped.subtract(deletionManager.pendingAssets.map(\.localIdentifier))
+            if remembersKeptMedia { sessionSkipped.subtract(kept.identifiers) }
+        }
         defer { reconcileProgress() }
-        let wasAtEnd = isScoped && current == nil && previous != nil
+        let wasAtEnd = current == nil && previous != nil && (isScoped || !sessionSkipped.isEmpty)
         let remember = remembersKeptMedia
         let deleted = deletionManager.confirmedDeletedIdentifiers
-        if !isScoped && deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
+        if !isScoped && retryIDs == nil && deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
             self.assets.reset(assets)
         } else {
             self.assets.reset(assets.filter {
@@ -321,22 +364,34 @@ final class SwipeViewModel: ObservableObject {
         }
     }
 
-    func moveNext() {
-        guard let current else { return }
-        if keptAhead.remove(current.localIdentifier) != nil {
+    func moveNext() { advance(skipping: false) }
+
+    func skip() { advance(skipping: true) }
+
+    private func advance(skipping: Bool) {
+        guard !isPaused, let current else { return }
+        if decisionsAhead.remove(current.localIdentifier) != nil {
             history.removeAll { $0.asset.localIdentifier == current.localIdentifier }
         }
-        sessionKept.insert(current.localIdentifier)
-        record(Decision(asset: current, kind: .keep, position: index))
-        if remembersKeptMedia { kept.keep(current.localIdentifier) }
+        if skipping {
+            if sessionKept.remove(current.localIdentifier) != nil { kept.forget(current.localIdentifier) }
+            sessionSkipped.insert(current.localIdentifier)
+        } else {
+            sessionSkipped.remove(current.localIdentifier)
+            sessionKept.insert(current.localIdentifier)
+            if remembersKeptMedia { kept.keep(current.localIdentifier) }
+        }
+        record(Decision(asset: current, kind: skipping ? .skip : .keep, position: index))
         load(index: index + 1, browsing: true)
     }
 
     func movePrevious() {
         guard let previous else { return }
-        history.removeAll { $0.kind == .keep && $0.asset.localIdentifier == previous.localIdentifier }
-        sessionKept.remove(previous.localIdentifier)
-        kept.forget(previous.localIdentifier)
+        history.removeAll { $0.asset.localIdentifier == previous.localIdentifier }
+        if sessionSkipped.remove(previous.localIdentifier) == nil {
+            sessionKept.remove(previous.localIdentifier)
+            kept.forget(previous.localIdentifier)
+        }
         load(index: index - 1, browsing: true)
     }
 
@@ -350,6 +405,7 @@ final class SwipeViewModel: ObservableObject {
         for step in steps {
             assets.move(to: step.position)
             switch step.kind {
+            case .skip: sessionSkipped.remove(step.asset.localIdentifier)
             case .keep:
                 sessionKept.remove(step.asset.localIdentifier)
                 kept.forget(step.asset.localIdentifier)
@@ -357,15 +413,16 @@ final class SwipeViewModel: ObservableObject {
             }
         }
         load(index: index)
-        if !keptAhead.isEmpty { reconcileProgress() }
+        if !decisionsAhead.isEmpty { reconcileProgress() }
     }
 
     func markCurrentForDeletion(feedback: Bool = true) {
         guard !isPaused, let current else { return }
         let decision = Decision(asset: current, kind: .delete, position: index)
-        if keptAhead.remove(current.localIdentifier) != nil {
+        if decisionsAhead.remove(current.localIdentifier) != nil {
             history.removeAll { $0.asset.localIdentifier == current.localIdentifier }
         }
+        sessionSkipped.remove(current.localIdentifier)
         sessionKept.remove(current.localIdentifier)
         kept.forget(current.localIdentifier)
         markingDeletion = true

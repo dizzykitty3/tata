@@ -1,20 +1,22 @@
 import SwiftUI
 
 enum MediaAction: String, CaseIterable, Identifiable {
-    case playback, mute, favorite, share, undo, delete, pendingDeletions
+    case playback, mute, favorite, share, undo, skip, delete, pendingDeletions
     case removeFromPendingDeletions
 
+    static let skipKey = "showSwipeSkip"
     static let showUnavailableKey = "showUnavailableMediaActions"
     static let hiddenStorageKey = "hiddenMediaActions"
 
     var isRequired: Bool { self == .playback || self == .pendingDeletions }
 
-    func isVisible(hidden: String) -> Bool {
-        self == .removeFromPendingDeletions || isRequired || !hidden.split(separator: ",").contains(Substring(rawValue))
+    func isVisible(hidden: String, showSkip: Bool = false) -> Bool {
+        if self == .skip { return showSkip }
+        return self == .removeFromPendingDeletions || isRequired || !hidden.split(separator: ",").contains(Substring(rawValue))
     }
 
-    static func visibleActions(order: String, hidden: String) -> [MediaAction] {
-        ordered(order).filter { $0.isVisible(hidden: hidden) }
+    static func visibleActions(order: String, hidden: String, showSkip: Bool = false) -> [MediaAction] {
+        ordered(order).filter { $0.isVisible(hidden: hidden, showSkip: showSkip) }
     }
 
     static let storageKey = "mediaActionOrder"
@@ -28,6 +30,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
         case .mute: "Mute / Unmute"
         case .favorite: "Favorite"
         case .share: "Share"
+        case .skip: "Skip"
         case .undo: "Undo"
         case .delete: "Delete"
         case .pendingDeletions: "View Pending Deletions"
@@ -41,6 +44,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
         case .mute: "speaker.slash"
         case .favorite: "heart"
         case .share: "square.and.arrow.up"
+        case .skip: "forward.end"
         case .undo: "arrow.uturn.backward"
         case .delete: "trash"
         case .pendingDeletions: "trash.circle"
@@ -66,6 +70,7 @@ struct MediaActionOrderView: View {
     @EnvironmentObject private var blockingAction: BlockingActionController
     @AppStorage(MediaAction.storageKey) private var storedOrder = MediaAction.defaultOrder
 
+    @AppStorage(MediaAction.skipKey) private var showSkip = false
     @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = ""
 
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
@@ -81,9 +86,13 @@ struct MediaActionOrderView: View {
             Section {
                 ForEach(configurableActions) { action in
                     Toggle(isOn: Binding(
-                        get: { action.isVisible(hidden: hiddenActions) },
+                        get: { action.isVisible(hidden: hiddenActions, showSkip: showSkip) },
                         set: { isVisible in
                             ActionFeedback.light()
+                            if action == .skip {
+                                showSkip = isVisible
+                                return
+                            }
                             var hidden = Set(hiddenActions.split(separator: ",").map(String.init))
                             if isVisible || action.isRequired {
                                 hidden.remove(action.rawValue)
@@ -127,12 +136,13 @@ struct MediaActionOrderView: View {
                         blockingAction.run(message: "Restoring Defaults…") {
                             storedOrder = MediaAction.defaultOrder
                             hiddenActions = ""
+                            showSkip = false
                             showUnavailable = false
                         }
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("This will enable all action buttons and restore their default order. Unavailable buttons will be hidden.")
+                    Text("This will restore the default buttons and their order. Unavailable buttons will be hidden.")
                 }
             }
         }

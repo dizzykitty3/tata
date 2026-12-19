@@ -32,18 +32,23 @@ struct ReviewSummary: View {
         let pending = model.pendingReviewAssets
         ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: model.skippedCount > 0 ? "forward.end.circle" : "checkmark.circle.fill")
                     .font(.largeTitle)
                     .foregroundStyle(.green)
-                Text("Review Complete")
+                Text(model.skippedCount > 0 ? "Review Summary" : "Review Complete")
                     .font(.title2.bold())
                 VStack(spacing: 10) {
                     row("Reviewed", model.reviewedCount.formatted())
                     row("Kept", model.keptCount.formatted())
+                    if model.skippedCount > 0 { row("Skipped", model.skippedCount.formatted()) }
                     row("Marked for Deletion", pending.count.formatted())
                     if !pending.isEmpty { row("Marked Size", size) }
                 }
                 .monospacedDigit()
+                if model.skippedCount > 0 {
+                    Button("Review Skipped", action: model.reviewSkipped)
+                        .buttonStyle(.glass)
+                }
                 if !pending.isEmpty {
                     Button("Review Pending Deletions", action: showPending)
                         .buttonStyle(.glassProminent)
