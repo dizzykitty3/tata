@@ -292,6 +292,82 @@ struct DeletionTests {
         #expect(pending == ["2"])
     }
 
+    @Test func reviewProgressTracksMixedUndoAndBacktracking() throws {
+        defer { cleanup() }
+        #expect(model.reviewTotal == 4)
+        #expect(model.reviewedCount == 0)
+        model.moveNext()
+        model.movePrevious()
+        #expect(model.reviewedCount == 0)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        let target = try #require(model.history.last)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        #expect(model.isComplete)
+        #expect(model.reviewTotal == 4)
+        #expect(model.keptCount == 2)
+        #expect(model.pendingReviewAssets.map(\.localIdentifier) == ["2", "4"])
+        model.undo(through: target.id)
+        #expect(!model.isComplete)
+        #expect(model.reviewedCount == 1)
+        #expect(model.reviewTotal == 4)
+        #expect(model.pendingReviewAssets.isEmpty)
+    }
+
+    @Test func scopeSummaryExcludesPreviousMarksAndSurvivesUndoLimit() {
+        defer { cleanup() }
+        manager.add(assets[0], source: .category)
+        let scoped = model.startScope((1...60).map(TestAsset.init))
+        #expect(scoped.reviewTotal == 59)
+        for _ in 0..<58 { scoped.moveNext() }
+        scoped.markCurrentForDeletion()
+        #expect(scoped.isComplete)
+        #expect(scoped.reviewedCount == 59)
+        #expect(scoped.keptCount == 58)
+        #expect(scoped.pendingReviewAssets.map(\.localIdentifier) == ["60"])
+        manager.restorePendingAssets(with: ["60"])
+        #expect(!scoped.isComplete)
+        #expect(scoped.reviewedCount == 58)
+        #expect(scoped.reviewTotal == 59)
+        model.finishScope()
+        #expect(model.reviewedCount == 0)
+    }
+
+    @Test func restoringEarlyMarkAfterCompletionDoesNotDoubleCountKeeps() {
+        defer { cleanup() }
+        model.markCurrentForDeletion()
+        model.moveNext()
+        model.moveNext()
+        model.markCurrentForDeletion()
+        #expect(model.isComplete)
+        manager.restorePendingAssets(with: ["1"])
+        #expect(model.reviewTotal == 4)
+        #expect(model.reviewedCount == 3)
+        model.moveNext()
+        model.moveNext()
+        manager.restorePendingAssets(with: ["4"])
+        #expect(model.reviewTotal == 4)
+        #expect(model.reviewedCount == 3)
+        #expect(model.history.count == 3)
+    }
+
+    @Test func timelineCountsHiddenKeptAndPendingOnlyOnce() {
+        defer { cleanup() }
+        manager.add([assets[0], assets[1]], source: .category)
+        for hide in [true, false] {
+            let period = TimelineMediaPeriod(date: .now, items: assets, kept: ["1", "3"], hideKept: hide)
+            #expect(period.total == 4)
+            #expect(period.reviewedCount(using: manager) == 3)
+            #expect(period.assets.count == (hide ? 2 : 4))
+        }
+        let complete = TimelineMediaPeriod(date: .now, items: assets, kept: ["1", "2", "3", "4"], hideKept: true)
+        #expect(complete.assets.isEmpty)
+        #expect(complete.reviewedCount(using: manager) == 4)
+        let off = TimelineMediaPeriod(date: .now, items: assets, kept: nil, hideKept: false)
+        #expect(off.reviewedCount(using: manager) == nil)
+    }
+
     @Test func emptyQueueSkipsSystemDeletion() async {
         defer { cleanup() }
         let result = await deleteAll()

@@ -17,6 +17,7 @@ struct SwipeView: View {
     @ObservedObject
     var model: SwipeViewModel
     var playbackControl: MediaPlaybackControl? = nil
+    let showPending: () -> Void
 
     @AppStorage("autoplayLivePhotos")
     private var autoplayLivePhotos = true
@@ -54,7 +55,9 @@ struct SwipeView: View {
         return min(max(distance / max(extent, 1), 0), 1)
     }
 
-    init(model: SwipeViewModel, playbackControl: MediaPlaybackControl? = nil, isUIHidden: Binding<Bool> = .constant(false)) {
+    init(model: SwipeViewModel, playbackControl: MediaPlaybackControl? = nil,
+         isUIHidden: Binding<Bool> = .constant(false), showPending: @escaping () -> Void) {
+        self.showPending = showPending
         self._isUIHidden = isUIHidden
         self.model = model
         self.playbackControl = playbackControl
@@ -89,6 +92,9 @@ struct SwipeView: View {
                                 targetSize: current.mediaType == .image ? PHImageManagerMaximumSize : PhotoService.browsingImageSize
                             )
                             .id(current.localIdentifier)
+                        } else if model.isComplete {
+                            ReviewSummary(model: model, showPending: showPending)
+                                .padding(.bottom, ActionButtonLayout.height + 24)
                         } else if model.isScoped {
                             ContentUnavailableView(
                                 "Review Complete",
@@ -147,7 +153,7 @@ struct SwipeView: View {
                 .gesture(dragGesture(in: proxy.size))
                 .hiddenMediaZoom(enabled: tapToHideMediaUI && isUIHidden, assetID: model.current?.localIdentifier)
                 .onTapGesture {
-                    guard tapToHideMediaUI, !isTransitioning else { return }
+                    guard model.current != nil, tapToHideMediaUI, !isTransitioning else { return }
                     isUIHidden.toggle()
                 }
                 .onReceive(model.deletionActions) { action in
@@ -172,7 +178,7 @@ struct SwipeView: View {
     }
 
     private func dragGesture(in size: CGSize) -> SingleFingerDrag {
-        SingleFingerDrag(enabled: !(tapToHideMediaUI && isUIHidden)) { translation in
+        SingleFingerDrag(enabled: !model.isComplete && !(tapToHideMediaUI && isUIHidden)) { translation in
             guard !isTransitioning else { return }
             if dragAxis == nil {
                 let x = abs(translation.width)

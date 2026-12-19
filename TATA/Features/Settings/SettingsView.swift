@@ -28,6 +28,9 @@ struct SettingsView: View {
 
     @AppStorage("tapToHideMediaUI") private var tapToHideMediaUI = true
 
+    @AppStorage("showLibraryProgress") private var showLibraryProgress = false
+    @AppStorage("showScopedProgress") private var showScopedProgress = true
+
     @State private var isConfirmingClearKeptMedia = false
 
     var body: some View {
@@ -120,7 +123,10 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Tap to Hide UI", isOn: $tapToHideMediaUI)
-
+            }
+            Section("Swipe Progress") {
+                Toggle("All Media", isOn: $showLibraryProgress)
+                Toggle("Time Periods, Albums & Categories", isOn: $showScopedProgress)
             }
             Section {
                 NavigationLink("Quick Info") {

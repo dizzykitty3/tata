@@ -5,7 +5,7 @@ final class KeptMediaFilter {
     static let enabledKey = "excludeKeptMediaFromTimelineAndCategories"
     private let store: ReviewStore
     private(set) var identifiers: Set<String>
-    private var revision = 0
+    private(set) var revision = 0
 
     init(store: ReviewStore, identifiers: Set<String>) {
         self.store = store

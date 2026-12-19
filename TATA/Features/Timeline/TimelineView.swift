@@ -35,25 +35,30 @@ struct TimelineView: View {
                             ForEach(model.sections) { section in
                                 Section(sectionTitle(for: section)) {
                                     ForEach(section.periods) { period in
-                                        NavigationLink {
-                                            MediaGridView(
-                                                assets: period.assets,
-                                                title: periodTitle(for: period),
-                                                deletionManager: deletionManager,
-                                                deletionSource: .date
-                                            )
-                                        } label: {
-                                            TimelineRow(
-                                                period: period,
-                                                grouping: grouping,
-                                                deletionManager: deletionManager
-                                            )
+                                        if period.assets.isEmpty {
+                                            TimelineRow(period: period, grouping: grouping, deletionManager: deletionManager)
+                                        } else {
+                                            NavigationLink {
+                                                MediaGridView(
+                                                    assets: period.assets,
+                                                    title: periodTitle(for: period),
+                                                    deletionManager: deletionManager,
+                                                    deletionSource: .date
+                                                )
+                                            } label: {
+                                                TimelineRow(
+                                                    period: period,
+                                                    grouping: grouping,
+                                                    deletionManager: deletionManager
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                         .listStyle(.insetGrouped)
+                        .onAppear { model.loadIfNeeded(grouping: grouping) }
                     }
                 }
 
@@ -138,7 +143,14 @@ private struct TimelineRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            TimelineMediaCollage(assets: Array(period.assets.prefix(3)))
+            if period.assets.isEmpty {
+                Image(systemName: "checkmark.circle")
+                    .font(.title)
+                    .foregroundStyle(.green)
+                    .frame(width: 76, height: 64)
+            } else {
+                TimelineMediaCollage(assets: Array(period.assets.prefix(3)))
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(dayTitle)
@@ -150,9 +162,22 @@ private struct TimelineRow: View {
                     .foregroundStyle(.secondary)
                 }
 
-                MediaCountText(text: mediaSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let reviewed = period.reviewedCount(using: deletionManager), reviewed > 0 {
+                    if reviewed == period.total {
+                        Label("All reviewed", systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        MediaCountText(text: "\(reviewed.formatted()) of \(period.total.formatted()) reviewed")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ProgressView(value: Double(reviewed), total: Double(period.total))
+                    }
+                } else {
+                    MediaCountText(text: mediaSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.vertical, 4)

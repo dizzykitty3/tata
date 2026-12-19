@@ -20,14 +20,20 @@ struct SwipePlayer: View {
 
     @StateObject private var playbackControl = MediaPlaybackControl()
     @AppStorage("tapToHideMediaUI") private var tapToHideMediaUI = true
+    @AppStorage("showLibraryProgress") private var showLibraryProgress = false
+    @AppStorage("showScopedProgress") private var showScopedProgress = true
     @State private var isSwipeUIHidden = false
     @State private var showsHistory = false
     @State private var isShowingPendingDeletions = false
 
     var body: some View {
-        SwipeView(model: swipeModel, playbackControl: playbackControl, isUIHidden: $isSwipeUIHidden)
+        SwipeView(model: swipeModel, playbackControl: playbackControl, isUIHidden: $isSwipeUIHidden,
+                  showPending: { isShowingPendingDeletions = true })
             .overlay(alignment: .bottom) {
-                VStack(spacing: 20) {
+                VStack(spacing: 10) {
+                    if swipeModel.current != nil, swipeModel.isScoped ? showScopedProgress : showLibraryProgress {
+                        SwipeProgress(reviewed: swipeModel.reviewedCount, total: swipeModel.reviewTotal)
+                    }
                     if let asset = swipeModel.current,
                        asset.mediaType == .video,
                        playbackControl.videoAssetIdentifier == asset.localIdentifier,

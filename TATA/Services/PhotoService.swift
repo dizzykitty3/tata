@@ -161,7 +161,7 @@ final class PhotoService {
     }
 
     /// Counts the current media representation, including both parts of a Live Photo.
-    func mediaFileSize(asset: PHAsset) async throws -> Int64 {
+    func mediaFileSize(asset: PHAsset, allowNetwork: Bool = true) async throws -> Int64 {
         try Task.checkCancellation()
         let cacheKey = "\(asset.localIdentifier)-\(asset.modificationDate?.timeIntervalSince1970 ?? 0)" as NSString
         if let cached = fileSizeCache.object(forKey: cacheKey) {
@@ -195,7 +195,7 @@ final class PhotoService {
         var total: Int64 = 0
         for resource in selected {
             try Task.checkCancellation()
-            total += try await resourceFileSize(resource)
+            total += try await resourceFileSize(resource, allowNetwork: allowNetwork)
         }
         try Task.checkCancellation()
         fileSizeCache.setObject(NSNumber(value: total), forKey: cacheKey)
@@ -203,10 +203,10 @@ final class PhotoService {
     }
 
     /// Streams byte counts without retaining media data; cancellation stops the request.
-    private func resourceFileSize(_ resource: PHAssetResource) async throws -> Int64 {
+    private func resourceFileSize(_ resource: PHAssetResource, allowNetwork: Bool) async throws -> Int64 {
         let counts = AsyncThrowingStream<Int, Error> { continuation in
             let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true
+            options.isNetworkAccessAllowed = allowNetwork
             let resourceManager = PHAssetResourceManager.default()
             let requestID = resourceManager.requestData(
                 for: resource,
