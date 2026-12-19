@@ -154,7 +154,7 @@ struct SwipeView: View {
                     guard !isTransitioning else { return }
                     switch action {
                     case .delete: requestDeletion(in: proxy.size)
-                    case .undo: undoDeletion()
+                    case .undo: undoDecision()
                     }
                 }
             }
@@ -234,8 +234,13 @@ struct SwipeView: View {
         }
     }
 
-    private func undoDeletion() {
-        guard let asset = model.undoableAsset else { return }
+    private func undoDecision() {
+        guard let step = model.history.last else { return }
+        if reduceMotion || step.kind == .keep {
+            model.undo(through: step.id)
+            return
+        }
+        let asset = step.asset
         isTransitioning = true
         offset = .zero
         dragAxis = nil
@@ -245,7 +250,7 @@ struct SwipeView: View {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                model.undoLastDeletion(of: asset.localIdentifier)
+                model.undo(through: step.id)
                 returningAsset = nil
                 isTransitioning = false
             }

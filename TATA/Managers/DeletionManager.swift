@@ -85,9 +85,10 @@ final class DeletionManager: ObservableObject {
         ActionFeedback.light()
     }
 
-    func undoSwipeDeletion(of identifier: String) -> PHAsset? {
-        guard sourceByAssetIdentifier[identifier] == .swipe else { return nil }
-        return removePendingAssets([identifier]).first
+    func undoSwipeDeletions(_ identifiers: Set<String>) -> Bool {
+        guard !identifiers.isEmpty,
+              identifiers.allSatisfy({ sourceByAssetIdentifier[$0] == .swipe }) else { return false }
+        return !removePendingAssets(identifiers).isEmpty
     }
 
     @discardableResult

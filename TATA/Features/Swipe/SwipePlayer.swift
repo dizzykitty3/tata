@@ -21,6 +21,7 @@ struct SwipePlayer: View {
     @StateObject private var playbackControl = MediaPlaybackControl()
     @AppStorage("tapToHideMediaUI") private var tapToHideMediaUI = true
     @State private var isSwipeUIHidden = false
+    @State private var showsHistory = false
     @State private var isShowingPendingDeletions = false
 
     var body: some View {
@@ -44,6 +45,10 @@ struct SwipePlayer: View {
             .toolbar(tapToHideMediaUI && isSwipeUIHidden ? .hidden : .automatic, for: .navigationBar)
             .onChange(of: tapToHideMediaUI) { _, enabled in
                 if !enabled { isSwipeUIHidden = false }
+            }
+            .sheet(isPresented: $showsHistory) {
+                SwipeHistoryView(model: swipeModel)
+                    .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $isShowingPendingDeletions) {
                 PendingDeletionSheet(deletionManager: deletionManager)
@@ -86,7 +91,7 @@ struct SwipePlayer: View {
         case .favorite, .share:
             return swipeModel.current != nil
         case .undo:
-            return swipeModel.undoableAsset != nil
+            return !swipeModel.history.isEmpty
         case .pendingDeletions:
             return !deletionManager.pendingAssets.isEmpty
         case .delete:
@@ -134,14 +139,21 @@ struct SwipePlayer: View {
                     .accessibilityLabel("Share Current Media")
             }
         case .undo:
-            if swipeModel.undoableAsset != nil {
-                Button { swipeModel.deletionActions.send(.undo) } label: {
+            if let step = swipeModel.history.last {
+                Button {
+                    if !showsHistory { swipeModel.deletionActions.send(.undo) }
+                } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.title3)
                         .frame(width: ActionButtonLayout.height, height: ActionButtonLayout.height)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Undo Last Deletion")
+                .simultaneousGesture(LongPressGesture().onEnded { _ in
+                    showsHistory = true
+                })
+                .accessibilityLabel(step.kind == .keep ? "Undo Keep" : "Undo Deletion")
+                .accessibilityHint("Touch and hold to review recent swipes.")
+                .accessibilityAction(named: "Show Swipe History") { showsHistory = true }
             }
         case .pendingDeletions:
             if !deletionManager.pendingAssets.isEmpty {
@@ -169,6 +181,53 @@ struct SwipePlayer: View {
             .accessibilityLabel("Delete Current Media")
         case .removeFromPendingDeletions:
             EmptyView()
+        }
+    }
+}
+
+private struct SwipeHistoryView: View {
+    @ObservedObject var model: SwipeViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(model.history.reversed().enumerated()), id: \.element.id) { offset, step in
+                        Button {
+                            model.undo(through: step.id)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                ImageView(asset: step.asset, targetSize: CGSize(width: 160, height: 160), contentMode: .fill)
+                                    .frame(width: 52, height: 52)
+                                    .clipShape(.rect(cornerRadius: 8))
+                                VStack(alignment: .leading) {
+                                    Text(step.kind == .keep ? "Kept" : "Marked for Deletion")
+                                    if let date = step.asset.creationDate {
+                                        Text(date.formatted(date: .numeric, time: .shortened))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Text("Undo ×\(offset + 1)")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("Choose a swipe to undo it and all newer swipes.")
+                }
+            }
+            .navigationTitle("Swipe History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 }

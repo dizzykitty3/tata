@@ -19,7 +19,7 @@ final class SwipeViewModel: ObservableObject {
 
     func startScope(_ selection: [PHAsset]) -> SwipeViewModel {
         isPaused = true
-        undoableAsset = nil
+        history.removeAll()
         return SwipeViewModel(
             deletionManager: deletionManager, kept: kept, snapshot: selection,
             scopeIDs: Set(selection.map(\.localIdentifier))
@@ -53,7 +53,22 @@ final class SwipeViewModel: ObservableObject {
 
     private var assets = SwipeDeck<PHAsset>()
     private var index: Int { assets.position }
-    @Published private(set) var undoableAsset: PHAsset?
+    struct Decision: Identifiable {
+        enum Kind { case keep, delete }
+        let id = UUID()
+        let asset: PHAsset
+        let kind: Kind
+        var position: Int
+    }
+
+    static let historyLimit = 50
+    @Published private(set) var history: [Decision] = []
+    private var markingDeletion = false
+
+    private func record(_ decision: Decision) {
+        if history.count == Self.historyLimit { history.removeFirst() }
+        history.append(decision)
+    }
 
     enum DeletionAction {
         case delete
@@ -77,7 +92,7 @@ final class SwipeViewModel: ObservableObject {
     var canReturnToLatest: Bool { !assets.isEmpty && index > 0 }
 
     func returnToLatest() {
-        if canReturnToLatest { undoableAsset = nil }
+        if canReturnToLatest { history.removeAll() }
         load(index: 0)
     }
 
@@ -110,7 +125,7 @@ final class SwipeViewModel: ObservableObject {
         deletionManager.added
             .sink { [weak self] additions in
                 guard let self, !self.isPaused else { return }
-                self.undoableAsset = nil
+                if !self.markingDeletion { self.history.removeAll() }
                 if additions.count == 1, additions.first?.localIdentifier == self.current?.localIdentifier {
                     self.assets.removeCurrent()
                 } else {
@@ -122,9 +137,7 @@ final class SwipeViewModel: ObservableObject {
             .store(in: &subscriptions)
         deletionManager.removed
             .sink { [weak self] ids in
-                if let id = self?.undoableAsset?.localIdentifier, ids.contains(id) {
-                    self?.undoableAsset = nil
-                }
+                self?.history.removeAll { ids.contains($0.asset.localIdentifier) }
             }
             .store(in: &subscriptions)
         deletionManager.restoredPendingAssets
@@ -145,16 +158,33 @@ final class SwipeViewModel: ObservableObject {
         guard !additions.isEmpty else { return }
         let anchor = current?.localIdentifier
         let wasEmpty = assets.isEmpty
-        assets.reset((Array(assets) + additions).sorted {
-            ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+        // Rebuild in snapshot order, including assets with identical capture times.
+        let visible = existing.union(additions.map(\.localIdentifier))
+        var revised = history
+        let tracked = Dictionary(uniqueKeysWithValues: history.enumerated().map {
+            ($0.element.asset.localIdentifier, $0.offset)
         })
+        var precedingDeletions: [Int] = []
+        var restored: [PHAsset] = []
+        for asset in librarySnapshot {
+            let id = asset.localIdentifier
+            if let step = tracked[id] {
+                // Newer deletions will already have been undone when this step runs.
+                revised[step].position = restored.count + precedingDeletions.count { $0 > step }
+                if revised[step].kind == .delete { precedingDeletions.append(step) }
+            }
+            if visible.contains(id) { restored.append(asset) }
+        }
+        assets.reset(restored)
+        history = revised
         let restoredIndex = assets.firstIndex { $0.localIdentifier == anchor }
         load(index: restoredIndex ?? (wasEmpty ? 0 : assets.count))
     }
 
     func reset(with assets: [PHAsset]) {
-        if !isScoped { librarySnapshot = assets }
+        librarySnapshot = assets
         guard !isPaused else { return }
+        history.removeAll()
         let wasAtEnd = isScoped && current == nil && previous != nil
         let remember = remembersKeptMedia
         let deleted = deletionManager.confirmedDeletedIdentifiers
@@ -168,9 +198,6 @@ final class SwipeViewModel: ObservableObject {
             })
         }
         let anchor = current?.localIdentifier
-        defer {
-            if current?.localIdentifier != anchor { undoableAsset = nil }
-        }
         if wasAtEnd {
             load(index: self.assets.count)
             return
@@ -238,43 +265,43 @@ final class SwipeViewModel: ObservableObject {
     }
 
     func moveNext() {
-        guard index < assets.count else {
-            return
-        }
-
-        undoableAsset = nil
-        if remembersKeptMedia, let current {
-            kept.keep(current.localIdentifier)
-        }
+        guard let current else { return }
+        record(Decision(asset: current, kind: .keep, position: index))
+        if remembersKeptMedia { kept.keep(current.localIdentifier) }
         load(index: index + 1)
     }
 
     func movePrevious() {
-        guard index > 0 else {
-            return
-        }
-
-        undoableAsset = nil
-        let previousIdentifier = assets[index - 1].localIdentifier
-        kept.forget(previousIdentifier)
+        guard let previous else { return }
+        history.removeAll { $0.kind == .keep && $0.asset.localIdentifier == previous.localIdentifier }
+        kept.forget(previous.localIdentifier)
         load(index: index - 1)
     }
 
-    func undoLastDeletion(of identifier: String) {
-        guard undoableAsset?.localIdentifier == identifier,
-              let asset = deletionManager.undoSwipeDeletion(of: identifier) else { return }
-
-        assets.restoreCurrent(asset)
+    func undo(through id: Decision.ID) {
+        guard !isPaused, let start = history.firstIndex(where: { $0.id == id }) else { return }
+        let steps = Array(history[start...].reversed())
+        let deletions = Set(steps.filter { $0.kind == .delete }.map { $0.asset.localIdentifier })
+        // The manager publishes removals synchronously. Keep a copy of the steps.
+        guard deletions.isEmpty || deletionManager.undoSwipeDeletions(deletions) else { return }
+        history.removeSubrange(start...)
+        for step in steps {
+            assets.move(to: step.position)
+            switch step.kind {
+            case .keep: kept.forget(step.asset.localIdentifier)
+            case .delete: assets.restoreCurrent(step.asset)
+            }
+        }
         load(index: index)
     }
 
     func markCurrentForDeletion() {
-        guard let current else {
-            return
-        }
-
+        guard !isPaused, let current else { return }
+        let decision = Decision(asset: current, kind: .delete, position: index)
         kept.forget(current.localIdentifier)
+        markingDeletion = true
         deletionManager.add(current, source: .swipe)
-        undoableAsset = current
+        markingDeletion = false
+        if deletionManager.isPending(current) { record(decision) }
     }
 }

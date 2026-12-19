@@ -66,28 +66,91 @@ struct DeletionTests {
 
     private var pending: [String] { manager.pendingAssets.map(\.localIdentifier) }
 
-    @Test func consecutiveSwipesOnlyUndoLatestOnce() throws {
+    @Test func consecutiveDeletionsUndoInReverseAndIgnoreStaleActions() throws {
+        defer { cleanup() }
+        model.markCurrentForDeletion()
+        let first = try #require(model.history.last)
+        model.markCurrentForDeletion()
+        let second = try #require(model.history.last)
+        model.undo(through: second.id)
+        model.undo(through: second.id)
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.next?.localIdentifier == "3")
+        #expect(pending == ["1"])
+        model.undo(through: first.id)
+        #expect(model.current?.localIdentifier == "1")
+        #expect(model.next?.localIdentifier == "2")
+        #expect(model.history.isEmpty)
+        #expect(try store.snapshot().pending.isEmpty)
+    }
+
+    @Test func undoMixedDecisionsPersistsBothChanges() throws {
+        defer { cleanup() }
+        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        let target = try #require(model.history.last)
+        model.moveNext()
+        model.markCurrentForDeletion()
+        model.undo(through: target.id)
+        #expect(model.current?.localIdentifier == "2")
+        #expect(model.next?.localIdentifier == "3")
+        #expect(model.history.count == 1)
+        let saved = try store.snapshot()
+        #expect(saved.kept == ["1"])
+        #expect(saved.pending.isEmpty)
+        let first = try #require(model.history.first)
+        model.undo(through: first.id)
+        #expect(model.current?.localIdentifier == "1")
+        #expect(try store.snapshot().kept.isEmpty)
+    }
+
+    @Test func manualRestoreRebasesRemainingUndoPositions() throws {
         defer { cleanup() }
         model.markCurrentForDeletion()
         model.markCurrentForDeletion()
-        model.undoLastDeletion(of: "1")
-        #expect(pending == ["1", "2"])
-        #expect(model.current?.localIdentifier == "3")
-        model.undoLastDeletion(of: "2")
-        model.undoLastDeletion(of: "2")
+        model.moveNext()
+        model.markCurrentForDeletion()
+        manager.restorePendingAssets(with: ["1"])
+        #expect(model.history.count == 3)
+        let first = try #require(model.history.first)
+        model.undo(through: first.id)
+        #expect(model.previous?.localIdentifier == "1")
         #expect(model.current?.localIdentifier == "2")
         #expect(model.next?.localIdentifier == "3")
-        #expect(model.undoableAsset == nil)
-        #expect(pending == ["1"])
-        #expect(try store.snapshot().pending.map(\.identifier) == pending)
+        #expect(pending.isEmpty)
     }
 
-    @Test func lastItemCanBeUndone() {
+    @Test func historyLimitDoesNotDropPendingItems() throws {
+        defer { cleanup() }
+        model.reset(with: (1...55).map(TestAsset.init))
+        for _ in 1...55 { model.markCurrentForDeletion() }
+        #expect(model.history.count == 50)
+        let oldest = try #require(model.history.first)
+        model.undo(through: oldest.id)
+        #expect(pending == ["1", "2", "3", "4", "5"])
+        #expect(model.current?.localIdentifier == "6")
+        #expect(model.history.isEmpty)
+    }
+
+    @Test func committedDeletesCannotBeUndone() async throws {
+        defer { cleanup() }
+        model.markCurrentForDeletion()
+        model.markCurrentForDeletion()
+        let first = try #require(model.history.first)
+        _ = await deleteAll()
+        model.undo(through: first.id)
+        #expect(model.history.isEmpty)
+        #expect(model.current?.localIdentifier == "3")
+        #expect(model.previous == nil)
+    }
+
+    @Test func lastItemCanBeUndone() throws {
         defer { cleanup() }
         manager.add(Array(assets.prefix(3)), source: .date)
         model.markCurrentForDeletion()
         #expect(model.current == nil)
-        model.undoLastDeletion(of: "4")
+        model.undo(through: try #require(model.history.last).id)
         #expect(model.current?.localIdentifier == "4")
         #expect(model.next == nil)
         #expect(model.previous == nil)
@@ -98,8 +161,8 @@ struct DeletionTests {
         model.markCurrentForDeletion()
         manager.add([assets[1], assets[3], assets[1]], source: .category)
         manager.add(assets[1], source: .swipe)
-        #expect(model.undoableAsset == nil)
-        #expect(manager.undoSwipeDeletion(of: "2") == nil)
+        #expect(model.history.isEmpty)
+        #expect(!manager.undoSwipeDeletions(["2"]))
         #expect(pending == ["1", "2", "4"])
         #expect(manager.restorePendingAssets(with: ["4", "1", "missing"]))
         #expect(!manager.restorePendingAssets(with: ["4", "1"]))
@@ -123,7 +186,7 @@ struct DeletionTests {
             #expect(pending == ["1"])
             #expect(try store.snapshot().pending.map(\.identifier) == pending)
         }
-        model.undoLastDeletion(of: "1")
+        model.undo(through: try #require(model.history.last).id)
         #expect(model.current?.localIdentifier == "1")
         #expect(pending.isEmpty)
     }
@@ -153,11 +216,11 @@ struct DeletionTests {
         #expect(try store.snapshot().pending.map(\.identifier) == pending)
     }
 
-    @Test func navigationInvalidatesUndoAndRestoringAllRepopulatesEmptyDeck() throws {
+    @Test func undoKeepPreservesEarlierDeletionAndRestoringAllRepopulatesEmptyDeck() throws {
         defer { cleanup() }
         model.markCurrentForDeletion()
         model.moveNext()
-        model.undoLastDeletion(of: "1")
+        model.undo(through: try #require(model.history.last).id)
         #expect(pending == ["1"])
         manager.add(assets, source: .date)
         #expect(model.current == nil)
@@ -179,7 +242,7 @@ struct DeletionTests {
         #expect(try store.snapshot().kept == ["1"])
     }
 
-    @Test func scopedNavigationAndUndoPreserveLibraryPosition() {
+    @Test func scopedNavigationAndUndoPreserveLibraryPosition() throws {
         defer { cleanup() }
         model.moveNext()
         let scoped = model.startScope([assets[0], assets[3]])
@@ -188,7 +251,7 @@ struct DeletionTests {
         #expect(scoped.current?.localIdentifier == "4")
         scoped.markCurrentForDeletion()
         #expect(scoped.current == nil)
-        scoped.undoLastDeletion(of: "4")
+        scoped.undo(through: try #require(scoped.history.last).id)
         #expect(scoped.current?.localIdentifier == "4")
         scoped.moveNext()
         scoped.reset(with: assets)

@@ -201,7 +201,7 @@ private struct UserGuideContent: View {
                 OnboardingStep(symbol: "arrow.up", title: "Set Aside",
                                detail: "Swipe up to add media to Pending Deletions. Review it before confirming deletion.")
                 OnboardingStep(symbol: "arrow.uturn.backward", title: "Undo",
-                               detail: "Undo the last item you added to Pending Deletions in Swipe.")
+                               detail: "Tap to undo a keep or deletion mark. Touch and hold to undo several swipes at once.")
                 OnboardingStep(symbol: "hand.tap", title: "Take a Closer Look",
                                detail: "Tap to hide the controls, then pinch to zoom and drag to move. Tap again to show the controls.")
             }
