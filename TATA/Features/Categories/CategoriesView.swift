@@ -30,6 +30,7 @@ struct CategoriesView: View {
                 } else {
                     List {
                         onThisDaySection
+                        cleanupSection
 
                         albumSection(
                             title: "Personal Albums",
@@ -95,6 +96,27 @@ struct CategoriesView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.loadIfNeeded()
+        }
+    }
+
+    private var cleanupSection: some View {
+        Section("Cleanup") {
+            ForEach(CleanupCategory.allCases) { category in
+                if let items = model.cleanup[category] {
+                    NavigationLink {
+                        if category.minimumBytes != nil {
+                            LargeMediaView(category: category, candidates: items,
+                                           generation: model.cleanupGeneration, deletionManager: deletionManager)
+                        } else {
+                            MediaGridView(assets: items, title: category.rawValue,
+                                          deletionManager: deletionManager, deletionSource: .category)
+                        }
+                    } label: {
+                        CleanupRow(category: category)
+                    }
+                    .listRowInsets(.vertical, 8)
+                }
+            }
         }
     }
 
@@ -215,5 +237,30 @@ private struct CategoryMediaCollage: View {
         }
         .frame(width: 76, height: 64)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+private struct CleanupRow: View {
+    let category: CleanupCategory
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: category.symbol)
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .frame(width: 76, height: 44)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(category.rawValue)
+                    .font(.body.weight(.semibold))
+                if let detail = category.detail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 76 + 12 }
     }
 }

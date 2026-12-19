@@ -58,6 +58,9 @@ final class CategoriesViewModel: ObservableObject {
     @Published private(set) var mediaTypes: [MediaTypeCategory] = []
     @Published private(set) var isLoading = true
 
+    @Published private(set) var cleanup: [CleanupCategory: [PHAsset]] = [:]
+    private(set) var cleanupGeneration = UUID()
+
     private let kept: KeptMediaFilter
     private var sourceAlbums: [MediaAlbum]?
     private var sourceAssets: [PHAsset]?
@@ -76,6 +79,7 @@ final class CategoriesViewModel: ObservableObject {
         loadedRevision = PhotoLibraryRevision.shared.value
         sourceAssets = assets
         sourceAlbums = nil
+        cleanup = [:]
         onThisDay = []
         albums = []
         mediaTypes = []
@@ -107,6 +111,8 @@ final class CategoriesViewModel: ObservableObject {
             self.sourceAssets = result.assets
             self.albums = result.albums
             self.onThisDay = result.anniversaries
+            self.cleanupGeneration = UUID()
+            self.cleanup = result.cleanup
             self.mediaTypes = result.types
             self.isLoading = false
             self.loading = nil
@@ -116,13 +122,15 @@ final class CategoriesViewModel: ObservableObject {
     @concurrent private static func group(
         _ cached: [PHAsset]?, albums: [MediaAlbum]?, excluding excluded: Set<String>, day: OnThisDay
     ) async -> (originals: [MediaAlbum], assets: [PHAsset], albums: [MediaAlbum],
-                types: [MediaTypeCategory], anniversaries: [PHAsset]) {
+                types: [MediaTypeCategory], anniversaries: [PHAsset], cleanup: [CleanupCategory: [PHAsset]]) {
         let originals = albums ?? PhotoService.fetchAlbumSnapshot()
         let assets = cached ?? PhotoService.fetchAssetSnapshot()
         let visible = excluded.isEmpty ? originals : originals.compactMap { album -> MediaAlbum? in
             let items = album.assets.filter { !excluded.contains($0.localIdentifier) }
             return items.isEmpty ? nil : MediaAlbum(collection: album.collection, assets: items)
         }
+        let cutoff = CleanupCategory.screenshotCutoff(now: .now, calendar: .current)
+        var cleanup: [CleanupCategory: [PHAsset]] = [:]
         var anniversaries: [PHAsset] = []
         var videos: [PHAsset] = []
         var live: [PHAsset] = []
@@ -131,6 +139,11 @@ final class CategoriesViewModel: ObservableObject {
             if Task.isCancelled { break }
             guard excluded.isEmpty || !excluded.contains(asset.localIdentifier) else { continue }
             guard asset.mediaType == .image || asset.mediaType == .video else { continue }
+            let groups = CleanupCategory.groups(
+                type: asset.mediaType, subtypes: asset.mediaSubtypes, duration: asset.duration,
+                created: asset.creationDate, cutoff: cutoff, isBurst: asset.burstIdentifier != nil
+            )
+            for group in groups { cleanup[group, default: []].append(asset) }
             if day.matches(asset.creationDate) { anniversaries.append(asset) }
             if asset.mediaType == .video { videos.append(asset) }
             else if asset.mediaSubtypes.contains(.photoLive) { live.append(asset) }
@@ -141,6 +154,6 @@ final class CategoriesViewModel: ObservableObject {
             MediaTypeCategory(title: "Live Photos", assets: live),
             MediaTypeCategory(title: "Other Media", assets: others)
         ].filter { !$0.assets.isEmpty }
-        return (originals, assets, visible, types, anniversaries)
+        return (originals, assets, visible, types, anniversaries, cleanup)
     }
 }

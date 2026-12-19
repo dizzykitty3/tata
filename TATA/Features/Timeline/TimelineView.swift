@@ -274,6 +274,7 @@ struct MediaGridView: View {
     let title: String
     @ObservedObject var deletionManager: DeletionManager
     let deletionSource: DeletionManager.Source
+    var fileSizes: [String: Int64] = [:]
 
     @State private var isSelecting = false
     @State private var selectedAssetIdentifiers = Set<String>()
@@ -296,6 +297,18 @@ struct MediaGridView: View {
                         toggleSelection(for: asset)
                     } previewAction: {
                         selectedPhoto = DatePhoto(asset: asset)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if let size = fileSizes[asset.localIdentifier] {
+                            Text(MediaFileFormatting.size(size))
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.6), in: .capsule)
+                                .padding(5)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
             }
