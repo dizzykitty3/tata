@@ -114,19 +114,24 @@ final class DeletionManager: ObservableObject {
         return removed
     }
 
-    func deleteAll(
+    func deleteAll(completion: @escaping (PhotoDeletionResult) -> Void) {
+        deletePending(with: Set(pendingAssets.map(\.localIdentifier)), completion: completion)
+    }
+
+    func deletePending(
+        with identifiers: Set<String>,
         completion: @escaping (PhotoDeletionResult) -> Void
     ) {
         guard !isDeleting else {
             completion(.cancelled)
             return
         }
-        guard !pendingAssets.isEmpty else {
+        let assetsToDelete = pendingAssets.filter { identifiers.contains($0.localIdentifier) }
+        guard !assetsToDelete.isEmpty else {
             completion(.success)
             return
         }
 
-        let assetsToDelete = pendingAssets
         let deletedIdentifiers = Set(assetsToDelete.map(\.localIdentifier))
         isDeleting = true
         // Snapshot known sizes before deletion without waiting for resource downloads.

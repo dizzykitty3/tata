@@ -1,10 +1,11 @@
+import Combine
 import Photos
 
 /// Tracks changes without fetching or rebuilding the library on every tab visit.
 @MainActor
-final class PhotoLibraryRevision: NSObject, PHPhotoLibraryChangeObserver {
+final class PhotoLibraryRevision: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     static let shared = PhotoLibraryRevision()
-    private(set) var value = 0
+    @Published private(set) var value = 0
 
     private override init() {
         super.init()

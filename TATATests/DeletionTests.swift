@@ -10,6 +10,16 @@ private final class TestAsset: PHAsset, @unchecked Sendable {
         super.init()
     }
     override var localIdentifier: String { String(id) }
+    override var isFavorite: Bool { id == 2 || id == 3 }
+    override var mediaType: PHAssetMediaType { id > 2 ? .video : .image }
+    override var mediaSubtypes: PHAssetMediaSubtype {
+        switch id {
+        case 1: .photoScreenshot
+        case 2: .photoLive
+        case 3: .videoScreenRecording
+        default: []
+        }
+    }
     override var creationDate: Date? { Date(timeIntervalSince1970: Double(-id)) }
 }
 
@@ -386,6 +396,61 @@ struct DeletionTests {
         #expect(!service.preloaded.contains("2"))
         manager.add((1...12).map(TestAsset.init), source: .category)
         #expect(service.preloaded.isEmpty)
+    }
+
+    @Test func pendingMediaFiltersCombineWithFavorites() {
+        defer { cleanup() }
+        var options = PendingOptions()
+        let expected: [PendingOptions.Filter: [String]] = [
+            .all: ["1", "2", "3", "4"], .photos: ["1", "2"], .live: ["2"],
+            .videos: ["3", "4"], .screenshots: ["1"], .recordings: ["3"]
+        ]
+        for (filter, ids) in expected {
+            options.filter = filter
+            #expect(assets.filter { options.matches($0) }.map(\.localIdentifier) == ids)
+        }
+        options.filter = .videos
+        options.favoritesOnly = true
+        #expect(assets.filter { options.matches($0) }.map(\.localIdentifier) == ["3"])
+        #expect(assets.filter { options.matches($0, favorites: ["4"]) }.map(\.localIdentifier) == ["4"])
+    }
+
+    @Test func pendingOrderingKeepsUnknownSizesLastAndPreservesQueue() {
+        defer { cleanup() }
+        manager.add([assets[1], assets[0], assets[3], assets[2]], source: .date)
+        let expected: [PendingOptions.Order: [String]] = [
+            .added: ["2", "1", "4", "3"], .recent: ["3", "4", "1", "2"],
+            .newest: ["1", "2", "3", "4"], .oldest: ["4", "3", "2", "1"],
+            .largest: ["4", "2", "1", "3"], .smallest: ["2", "1", "4", "3"]
+        ]
+        for (order, ids) in expected {
+            let items = PendingOptions(order: order).sorted(manager.pendingAssets, sizes: ["1": 10, "2": 10, "4": 20])
+            #expect(items.map(\.localIdentifier) == ids)
+        }
+        #expect(pending == ["2", "1", "4", "3"])
+    }
+
+    @Test func filteredDeletionLeavesHiddenItemsAndTheirHistoryIntact() async throws {
+        defer { cleanup() }
+        model.markCurrentForDeletion()
+        manager.add(assets, source: .category)
+        let visible = manager.pendingAssets.filter { PendingOptions(filter: .videos).matches($0) }
+        let ids = Set(visible.map(\.localIdentifier))
+        for outcome in [PhotoDeletionResult.cancelled, .failure, .success] {
+            service.result = outcome
+            let result = await withCheckedContinuation { continuation in
+                manager.deletePending(with: ids) { continuation.resume(returning: $0) }
+            }
+            #expect(result == outcome)
+            #expect(service.requests.last == ["3", "4"])
+            if outcome != .success { #expect(pending == ["1", "2", "3", "4"]) }
+        }
+        #expect(pending == ["1", "2"])
+        #expect(manager.deletedMediaCount == 2)
+        #expect(manager.deletedMediaBytes == 0)
+        #expect(manager.confirmedDeletedIdentifiers == ids)
+        #expect(try store.snapshot().pending.map(\.identifier) == pending)
+        #expect(manager.undoSwipeDeletions(["1"]))
     }
 
     @Test func emptyQueueSkipsSystemDeletion() async {
