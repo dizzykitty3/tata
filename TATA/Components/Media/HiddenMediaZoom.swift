@@ -54,7 +54,7 @@ private struct HiddenMediaZoom: ViewModifier {
             )
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
             .gesture(
-                SingleFingerDrag(enabled: enabled && assetID != nil && saved.scale > 1) { drag = $0 } ended: { translation in
+                SingleFingerDrag(enabled: enabled && assetID != nil && saved.scale > 1) { drag = $0 } ended: { translation, _ in
                     saved = saved.moved(by: translation, in: viewport)
                     drag = .zero
                 } cancelled: { drag = .zero }
@@ -79,7 +79,7 @@ extension View {
 struct SingleFingerDrag: UIGestureRecognizerRepresentable {
     let enabled: Bool
     let changed: (CGSize) -> Void
-    let ended: (CGSize) -> Void
+    let ended: (CGSize, CGSize) -> Void
     let cancelled: () -> Void
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
@@ -98,7 +98,9 @@ struct SingleFingerDrag: UIGestureRecognizerRepresentable {
         let translation = CGSize(width: point.x, height: point.y)
         switch recognizer.state {
         case .began, .changed: changed(translation)
-        case .ended: ended(translation)
+        case .ended:
+            let velocity = recognizer.velocity(in: recognizer.view)
+            ended(translation, CGSize(width: velocity.x, height: velocity.y))
         case .cancelled, .failed: cancelled()
         default: break
         }

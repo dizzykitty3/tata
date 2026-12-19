@@ -7,7 +7,7 @@ import UIKit
 protocol ReviewMediaService {
     func delete(assets: [PHAsset], completion: @escaping (PhotoDeletionResult) -> Void)
     func cachedMediaFileSize(asset: PHAsset) -> Int64?
-    func preload(assets: [PHAsset])
+    func preload(assets: [PHAsset], size: CGSize)
 }
 
 extension PhotoService: ReviewMediaService {}
@@ -70,7 +70,7 @@ final class DeletionManager: ObservableObject {
         add([asset], source: source)
     }
 
-    func add(_ assets: [PHAsset], source: Source) {
+    func add(_ assets: [PHAsset], source: Source, feedback: Bool = true) {
         let additions = assets.filter { asset in
             let id = asset.localIdentifier
             guard sourceByAssetIdentifier[id] == nil, !confirmedDeletedIdentifiers.contains(id) else { return false }
@@ -82,7 +82,7 @@ final class DeletionManager: ObservableObject {
         pendingAssets.append(contentsOf: additions)
         store?.submit(.enqueue(additions.map { .init(identifier: $0.localIdentifier, source: source.rawValue) }))
         added.send(additions)
-        ActionFeedback.light()
+        if feedback { ActionFeedback.light() }
     }
 
     func undoSwipeDeletions(_ identifiers: Set<String>) -> Bool {

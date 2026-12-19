@@ -310,7 +310,9 @@ final class PhotoService {
             ?? resources.first { $0.type == .photo }
     }
 
-    func preload(assets: [PHAsset]) {
+    private var cachedSize = PhotoService.browsingImageSize
+
+    func preload(assets: [PHAsset], size: CGSize) {
         let oldIDs = Set(cachedAssets.map(\.localIdentifier))
         let newIDs = Set(assets.map(\.localIdentifier))
         let options = PHImageRequestOptions()
@@ -318,17 +320,18 @@ final class PhotoService {
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = false
         manager.stopCachingImages(
-            for: cachedAssets.filter { !newIDs.contains($0.localIdentifier) },
-            targetSize: Self.browsingImageSize,
+            for: cachedAssets.filter { size != cachedSize || !newIDs.contains($0.localIdentifier) },
+            targetSize: cachedSize,
             contentMode: .aspectFit,
             options: options
         )
         manager.startCachingImages(
-            for: assets.filter { !oldIDs.contains($0.localIdentifier) },
-            targetSize: Self.browsingImageSize,
+            for: assets.filter { size != cachedSize || !oldIDs.contains($0.localIdentifier) },
+            targetSize: size,
             contentMode: .aspectFit,
             options: options
         )
+        cachedSize = size
         cachedAssets = assets
     }
 }

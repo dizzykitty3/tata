@@ -6,13 +6,17 @@ struct SwipeView: View {
     @AppStorage("tapToHideMediaUI") private var tapToHideMediaUI = true
     @Binding var isUIHidden: Bool
     @StateObject private var confirmation = FavoriteDeletionConfirmation()
-    private enum DragAxis {
-        case horizontal
-        case vertical
-    }
+    @Environment(\.displayScale) private var displayScale
+    @State private var drag = SwipeGesture()
+    @State private var settledID: String?
+    @State private var transition: Transition?
 
-    private let swipeThreshold: CGFloat = 30
-    private let transitionDuration: Double = 0.2
+    private struct Transition {
+        let id = UUID()
+        let target: String?
+        let action: SwipeGesture.Direction?
+        let feedback: Bool
+    }
 
     @ObservedObject
     var model: SwipeViewModel
@@ -26,33 +30,28 @@ struct SwipeView: View {
     private var autoplayVideos = true
 
     @State private var offset: CGSize = .zero
-    @State private var dragAxis: DragAxis?
 
     @State private var isTransitioning = false
-    @State private var settlingDirection: CGSize = .zero
     @State private var returningAsset: PHAsset?
 
     private var transitionAnimation: Animation {
-        .timingCurve(0.22, 1, 0.36, 1, duration: transitionDuration)
+        .timingCurve(0.22, 1, 0.36, 1, duration: 0.2)
     }
 
-    private var direction: CGSize { isTransitioning ? settlingDirection : offset }
-
     private var isReversing: Bool {
-        dragAxis == .horizontal && direction.width > 0 && model.previous != nil
+        drag.direction == .backward && model.previous != nil
     }
 
     private var isAdvancing: Bool {
-        model.current != nil && (
-            (dragAxis == .horizontal && direction.width < 0)
-                || (dragAxis == .vertical && direction.height < 0)
-        )
+        model.current != nil && (drag.direction == .forward || drag.direction == .delete)
     }
 
     private func progress(in size: CGSize) -> CGFloat {
-        let distance = dragAxis == .vertical ? -offset.height : abs(offset.width)
-        let extent = dragAxis == .vertical ? size.height : size.width
-        return min(max(distance / max(extent, 1), 0), 1)
+        let extent = drag.direction == .delete ? size.height : size.width
+        let fraction = drag.distance(offset) / max(1, extent)
+        // Give long edges a stronger initial response without reaching the end early.
+        let gain = min(2, max(1, extent / 500))
+        return min(1, max(0, fraction * (gain - (gain - 1) * fraction)))
     }
 
     init(model: SwipeViewModel, playbackControl: MediaPlaybackControl? = nil,
@@ -66,13 +65,14 @@ struct SwipeView: View {
     var body: some View {
         GeometryReader { safeAreaProxy in
             GeometryReader { proxy in
+                let previewSize = SwipeGesture.previewSize(in: proxy.size, scale: displayScale)
                 let progress = progress(in: proxy.size)
-                let shrinksCurrent = isReversing || (isAdvancing && dragAxis == .vertical)
+                let shrinksCurrent = isReversing || (isAdvancing && drag.direction == .delete)
                 ZStack {
                     Color(uiColor: .systemBackground)
 
                     if let next = model.next {
-                        MediaView(asset: next, showsPlaybackButton: false, targetSize: PhotoService.browsingImageSize)
+                        MediaView(asset: next, showsPlaybackButton: false, targetSize: previewSize)
                             .id(next.localIdentifier)
                             .frame(width: proxy.size.width, height: proxy.size.height)
                             .scaleEffect(reduceMotion ? 1 : 0.8 + 0.2 * progress, anchor: .center)
@@ -82,15 +82,17 @@ struct SwipeView: View {
 
                     Group {
                         if let current = model.current {
+                            let settled = settledID == current.localIdentifier
                             MediaView(
                                 asset: current,
                                 showsPlaybackButton: true,
                                 playsAnimatedImages: true,
-                                autoplaysLivePhoto: autoplayLivePhotos,
-                                autoplaysVideo: autoplayVideos,
+                                autoplaysLivePhoto: autoplayLivePhotos && settled,
+                                autoplaysVideo: autoplayVideos && settled,
                                 playbackControl: playbackControl,
-                                targetSize: current.mediaType == .image ? PHImageManagerMaximumSize : PhotoService.browsingImageSize
+                                targetSize: current.mediaType == .image ? PHImageManagerMaximumSize : previewSize
                             )
+                            .environment(\.swipePreview, SwipePreview(size: previewSize, rapid: model.isBrowsingRapidly))
                             .id(current.localIdentifier)
                         } else if model.isComplete {
                             ReviewSummary(model: model, showPending: showPending)
@@ -122,7 +124,7 @@ struct SwipeView: View {
                     .zIndex(1)
 
                     if let previous = model.previous {
-                        MediaView(asset: previous, showsPlaybackButton: false, targetSize: PhotoService.browsingImageSize)
+                        MediaView(asset: previous, showsPlaybackButton: false, targetSize: previewSize)
                             .id(previous.localIdentifier)
                             .frame(width: proxy.size.width, height: proxy.size.height)
                             .offset(x: reduceMotion ? 0 : -proxy.size.width * (1 - progress))
@@ -135,8 +137,7 @@ struct SwipeView: View {
                         MediaView(
                             asset: returningAsset,
                             showsPlaybackButton: false,
-                            targetSize: returningAsset.mediaType == .image
-                                ? PHImageManagerMaximumSize : PhotoService.browsingImageSize
+                            targetSize: previewSize
                         )
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .allowsHitTesting(false)
@@ -150,6 +151,21 @@ struct SwipeView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .clipped()
                 .contentShape(Rectangle())
+                .onChange(of: previewSize, initial: true) { _, size in
+                    model.updatePreviewSize(size)
+                }
+                .task(id: model.current?.localIdentifier) {
+                    settledID = nil
+                    guard let current = model.current,
+                          current.mediaType == .video || current.mediaSubtypes.contains(.photoLive) else { return }
+                    let id = current.localIdentifier
+                    do {
+                        try await Task.sleep(for: .milliseconds(model.isBrowsingRapidly ? 360 : 160))
+                        try Task.checkCancellation()
+                        guard model.current?.localIdentifier == id else { return }
+                        settledID = id
+                    } catch {}
+                }
                 .gesture(dragGesture(in: proxy.size))
                 .hiddenMediaZoom(enabled: tapToHideMediaUI && isUIHidden, assetID: model.current?.localIdentifier)
                 .onTapGesture {
@@ -157,7 +173,7 @@ struct SwipeView: View {
                     isUIHidden.toggle()
                 }
                 .onReceive(model.deletionActions) { action in
-                    guard !isTransitioning else { return }
+                    guard !isTransitioning, drag.direction == nil else { return }
                     switch action {
                     case .delete: requestDeletion(in: proxy.size)
                     case .undo: undoDecision()
@@ -177,66 +193,65 @@ struct SwipeView: View {
         .favoriteDeletionConfirmation(confirmation)
     }
 
+    private func track(_ translation: CGSize, in size: CGSize) {
+        // A new pan settles the previous decision immediately. Its old completion becomes a no-op.
+        if let transition { finish(transition) }
+        guard !isTransitioning, !confirmation.isPresented, !model.isComplete else { return }
+        let crossed = drag.crossedThreshold
+        drag.update(translation, in: size)
+        let travel = max(0, drag.distance(translation))
+        switch drag.direction {
+        case .delete where model.current != nil:
+            if !crossed && drag.crossedThreshold { ActionFeedback.light() }
+            offset = CGSize(width: 0, height: -min(travel, size.height))
+        case .forward where model.current != nil:
+            offset = CGSize(width: -min(travel, size.width), height: 0)
+        case .backward where model.previous != nil:
+            offset = CGSize(width: min(travel, size.width), height: 0)
+        default:
+            offset = .zero
+        }
+    }
+
     private func dragGesture(in size: CGSize) -> SingleFingerDrag {
         SingleFingerDrag(enabled: !model.isComplete && !(tapToHideMediaUI && isUIHidden)) { translation in
-            guard !isTransitioning else { return }
-            if dragAxis == nil {
-                let x = abs(translation.width)
-                let y = abs(translation.height)
-                guard max(x, y) > 8 else { return }
-                dragAxis = x >= y ? .horizontal : .vertical
+            track(translation, in: size)
+        } ended: { translation, velocity in
+            track(translation, in: size)
+            guard !isTransitioning, !confirmation.isPresented else { return }
+            let speed = drag.distance(velocity)
+            guard offset != .zero, drag.accepts(translation, velocity: velocity, in: size) else {
+                complete(to: .zero, action: nil, speed: speed)
+                return
             }
-            switch dragAxis {
-            case .horizontal:
-                let x = translation.width
-                guard (x > 0 && model.previous != nil) || (x < 0 && model.current != nil) else {
-                    offset = .zero
-                    return
-                }
-                offset = CGSize(width: min(max(x, -size.width), size.width), height: 0)
-            case .vertical:
-                // Downward drags have no assigned action or media transform.
-                offset = model.current == nil ? .zero : CGSize(
-                    width: 0,
-                    height: max(min(translation.height, 0), -size.height)
-                )
-            case nil:
-                break
-            }
-        } ended: { translation in
-            guard !isTransitioning else { return }
-            if dragAxis == .vertical, translation.height < -swipeThreshold, model.current != nil {
-                requestDeletion(in: size)
-            } else if dragAxis == .horizontal, translation.width < -swipeThreshold, model.current != nil {
-                complete(to: CGSize(width: -size.width, height: 0), action: model.moveNext)
-            } else if dragAxis == .horizontal, translation.width > swipeThreshold, model.previous != nil {
-                complete(to: CGSize(width: size.width, height: 0), action: model.movePrevious)
-            } else {
-                complete(to: .zero, action: {})
+            switch drag.direction {
+            case .delete:
+                requestDeletion(in: size, speed: speed)
+            case .forward:
+                complete(to: CGSize(width: -size.width, height: 0), action: .forward, speed: speed)
+            case .backward:
+                complete(to: CGSize(width: size.width, height: 0), action: .backward, speed: speed)
+            case nil: break
             }
         } cancelled: {
             guard !isTransitioning else { return }
             offset = .zero
-            dragAxis = nil
+            drag = SwipeGesture()
         }
     }
 
-    private func requestDeletion(in size: CGSize) {
+    private func requestDeletion(in size: CGSize, speed: CGFloat = 0) {
         guard let asset = model.current else { return }
+        let feedback = !drag.crossedThreshold
         confirmation.request(assets: [asset], onRequiresConfirmation: {
-            withAnimation(.easeOut(duration: transitionDuration)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                 offset = .zero
-                dragAxis = nil
+                drag = SwipeGesture()
             }
         }) {
             guard model.current?.localIdentifier == asset.localIdentifier, !isTransitioning else { return }
-            dragAxis = .vertical
-            offset.width = 0
-            if offset.height == 0 { offset.height = -1 }
-            complete(to: CGSize(width: 0, height: -size.height)) {
-                guard model.current?.localIdentifier == asset.localIdentifier else { return }
-                model.markCurrentForDeletion()
-            }
+            drag.update(CGSize(width: 0, height: -10), in: size)
+            complete(to: CGSize(width: 0, height: -size.height), action: .delete, speed: speed, feedback: feedback)
         }
     }
 
@@ -249,7 +264,7 @@ struct SwipeView: View {
         let asset = step.asset
         isTransitioning = true
         offset = .zero
-        dragAxis = nil
+        drag = SwipeGesture()
         withAnimation(transitionAnimation, completionCriteria: .removed) {
             returningAsset = asset
         } completion: {
@@ -263,25 +278,43 @@ struct SwipeView: View {
         }
     }
 
-    private func complete(to destination: CGSize, action: @escaping () -> Void) {
-        settlingDirection = offset
+    private func complete(to destination: CGSize, action: SwipeGesture.Direction?,
+                          speed: CGFloat, feedback: Bool = true) {
+        let step = Transition(target: model.current?.localIdentifier, action: action, feedback: feedback)
+        transition = step
         isTransitioning = true
-        withAnimation(
-            transitionAnimation,
-            completionCriteria: .removed
-        ) {
+        guard !reduceMotion, offset != destination else {
+            finish(step)
+            return
+        }
+        let duration = SwipeGesture.duration(speed: speed)
+        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: duration), completionCriteria: .removed) {
             offset = destination
         } completion: {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                action()
-                offset = .zero
-                dragAxis = nil
-                isTransitioning = false
-            }
+            finish(step)
         }
     }
+
+    private func finish(_ step: Transition) {
+        guard transition?.id == step.id else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            transition = nil
+            if model.current?.localIdentifier == step.target {
+                switch step.action {
+                case .forward: model.moveNext()
+                case .backward: model.movePrevious()
+                case .delete: model.markCurrentForDeletion(feedback: step.feedback)
+                case nil: break
+                }
+            }
+            offset = .zero
+            drag = SwipeGesture()
+            isTransitioning = false
+        }
+    }
+
 }
 
 #Preview {

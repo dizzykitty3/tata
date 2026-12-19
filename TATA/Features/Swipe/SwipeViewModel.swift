@@ -6,7 +6,24 @@ import Combine
 final class SwipeViewModel: ObservableObject {
     private let deletionManager: DeletionManager
     private var subscriptions = Set<AnyCancellable>()
-    private let preloadCount = 5
+    private var previewSize = PhotoService.browsingImageSize
+    private var lastAdvance: ContinuousClock.Instant?
+    private var preloadingBackward = false
+    private(set) var isBrowsingRapidly = false
+
+    func updatePreviewSize(_ size: CGSize) {
+        previewSize = size
+        preload()
+    }
+
+    private func preload() {
+        let offsets = isBrowsingRapidly ? [1, 2, -1, 3, 4, 5] : [1, -1, 2, -2, 3]
+        let nearby = offsets.compactMap { offset -> PHAsset? in
+            let target = index + (preloadingBackward ? -offset : offset)
+            return assets.indices.contains(target) ? assets[target] : nil
+        }
+        deletionManager.service.preload(assets: nearby, size: previewSize)
+    }
     static let rememberKeptMediaKey = "rememberKeptMedia"
     private let kept: KeptMediaFilter
     private let scopeIDs: Set<String>?
@@ -170,7 +187,7 @@ final class SwipeViewModel: ObservableObject {
                     let ids = Set(additions.map(\.localIdentifier))
                     self.assets.removeAll { ids.contains($0.localIdentifier) }
                 }
-                self.load(index: self.index)
+                self.load(index: self.index, browsing: self.markingDeletion)
             }
             .store(in: &subscriptions)
         deletionManager.removed
@@ -267,13 +284,20 @@ final class SwipeViewModel: ObservableObject {
         }
     }
 
-    private func load(index: Int) {
+    private func load(index: Int, browsing: Bool = false) {
         guard index >= 0 else {
             return
         }
 
+        let now = ContinuousClock.now
+        preloadingBackward = index < self.index
+        isBrowsingRapidly = browsing && lastAdvance.map { $0.duration(to: now) < .milliseconds(350) } == true
+        lastAdvance = browsing ? now : nil
         assets.move(to: index)
-        defer { savePosition() }
+        defer {
+            savePosition()
+            preload()
+        }
 
         if index >= assets.count {
             current = nil
@@ -295,18 +319,6 @@ final class SwipeViewModel: ObservableObject {
         } else {
             next = nil
         }
-
-        let assetsToPreload = (1...preloadCount)
-            .flatMap { distance in
-                [index + distance, index - distance]
-            }
-            .filter { $0 >= 0 && $0 < assets.count }
-            .prefix(preloadCount)
-            .map { assets[$0] }
-
-        if !assetsToPreload.isEmpty {
-            deletionManager.service.preload(assets: Array(assetsToPreload))
-        }
     }
 
     func moveNext() {
@@ -317,7 +329,7 @@ final class SwipeViewModel: ObservableObject {
         sessionKept.insert(current.localIdentifier)
         record(Decision(asset: current, kind: .keep, position: index))
         if remembersKeptMedia { kept.keep(current.localIdentifier) }
-        load(index: index + 1)
+        load(index: index + 1, browsing: true)
     }
 
     func movePrevious() {
@@ -325,7 +337,7 @@ final class SwipeViewModel: ObservableObject {
         history.removeAll { $0.kind == .keep && $0.asset.localIdentifier == previous.localIdentifier }
         sessionKept.remove(previous.localIdentifier)
         kept.forget(previous.localIdentifier)
-        load(index: index - 1)
+        load(index: index - 1, browsing: true)
     }
 
     func undo(through id: Decision.ID) {
@@ -348,7 +360,7 @@ final class SwipeViewModel: ObservableObject {
         if !keptAhead.isEmpty { reconcileProgress() }
     }
 
-    func markCurrentForDeletion() {
+    func markCurrentForDeletion(feedback: Bool = true) {
         guard !isPaused, let current else { return }
         let decision = Decision(asset: current, kind: .delete, position: index)
         if keptAhead.remove(current.localIdentifier) != nil {
@@ -357,7 +369,7 @@ final class SwipeViewModel: ObservableObject {
         sessionKept.remove(current.localIdentifier)
         kept.forget(current.localIdentifier)
         markingDeletion = true
-        deletionManager.add(current, source: .swipe)
+        deletionManager.add([current], source: .swipe, feedback: feedback)
         markingDeletion = false
         if deletionManager.isPending(current) { record(decision) }
     }

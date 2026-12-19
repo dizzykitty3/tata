@@ -29,7 +29,10 @@ private final class TestMediaService: ReviewMediaService {
         asset.localIdentifier == "1" ? 1024 : nil
     }
 
-    func preload(assets: [PHAsset]) {}
+    var preloaded: [String] = []
+    func preload(assets: [PHAsset], size: CGSize) {
+        preloaded = assets.map(\.localIdentifier)
+    }
 }
 
 @MainActor
@@ -366,6 +369,23 @@ struct DeletionTests {
         #expect(complete.reviewedCount(using: manager) == 4)
         let off = TimelineMediaPeriod(date: .now, items: assets, kept: nil, hideKept: false)
         #expect(off.reviewedCount(using: manager) == nil)
+    }
+
+    @Test func preloadingFollowsBrowsingDirectionAndStopsAtTheEdges() {
+        defer { cleanup() }
+        model.reset(with: (1...12).map(TestAsset.init))
+        #expect(service.preloaded.first == "2")
+        model.moveNext()
+        model.moveNext()
+        #expect(service.preloaded.first == "4")
+        #expect(!service.preloaded.contains("3"))
+        model.movePrevious()
+        #expect(service.preloaded.first == "1")
+        model.markCurrentForDeletion()
+        #expect(service.preloaded.first == "4")
+        #expect(!service.preloaded.contains("2"))
+        manager.add((1...12).map(TestAsset.init), source: .category)
+        #expect(service.preloaded.isEmpty)
     }
 
     @Test func emptyQueueSkipsSystemDeletion() async {

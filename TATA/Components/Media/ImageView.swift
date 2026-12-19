@@ -1,7 +1,17 @@
 import SwiftUI
 import Photos
 
+struct SwipePreview: Equatable {
+    let size: CGSize
+    let rapid: Bool
+}
+
+extension EnvironmentValues {
+    @Entry var swipePreview: SwipePreview? = nil
+}
+
 struct ImageView: View {
+    @Environment(\.swipePreview) private var swipePreview
     let asset: PHAsset
     let targetSize: CGSize
     let contentMode: ContentMode
@@ -38,6 +48,11 @@ struct ImageView: View {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
+            } else if targetSize == PHImageManagerMaximumSize, let swipePreview,
+                      let preview = PhotoService.shared.cachedImage(asset: asset, size: swipePreview.size) {
+                Image(uiImage: preview)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
             } else {
                 ProgressView()
             }
@@ -55,12 +70,20 @@ struct ImageView: View {
 
             let token = generation
             if targetSize == PHImageManagerMaximumSize, image == nil {
-                previewRequestID = PhotoService.shared.requestImage(asset: asset, size: PhotoService.browsingImageSize) { preview in
+                let size = swipePreview?.size ?? PhotoService.browsingImageSize
+                previewRequestID = PhotoService.shared.requestImage(asset: asset, size: size) { preview in
                     Task { @MainActor in
                         guard generation == token, image == nil else { return }
                         image = preview
                     }
                 }
+            }
+            if targetSize == PHImageManagerMaximumSize, let swipePreview {
+                do {
+                    try await Task.sleep(for: .milliseconds(swipePreview.rapid ? 360 : 180))
+                    try Task.checkCancellation()
+                } catch { return }
+                guard token == generation else { return }
             }
             requestID = PhotoService.shared.requestImage(asset: asset, size: targetSize) { result in
                 Task { @MainActor in
