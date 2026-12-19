@@ -1,9 +1,11 @@
+import Combine
 import Photos
 import SwiftUI
 
 struct CategoriesView: View {
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
 
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: CategoriesViewModel
 
     @ObservedObject var deletionManager: DeletionManager
@@ -27,6 +29,8 @@ struct CategoriesView: View {
                     }
                 } else {
                     List {
+                        onThisDaySection
+
                         albumSection(
                             title: "Personal Albums",
                             albums: personalAlbums
@@ -60,6 +64,7 @@ struct CategoriesView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .onAppear { model.loadIfNeeded() }
                 }
 
                 if showUnavailable || !deletionManager.pendingAssets.isEmpty {
@@ -84,8 +89,42 @@ struct CategoriesView: View {
             }
             .navigationTitle("Categories")
         }
-        .onAppear {
+        .onAppear { model.loadIfNeeded() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.loadIfNeeded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.loadIfNeeded()
+        }
+    }
+
+    private var onThisDaySection: some View {
+        Section {
+            let items = model.onThisDay
+            if items.isEmpty {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("On This Day")
+                            .font(.body.weight(.semibold))
+                        Text("No photos or videos to review from this day in past years. Check back tomorrow.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "calendar")
+                }
+            } else {
+                NavigationLink {
+                    MediaGridView(
+                        assets: items,
+                        title: "On This Day",
+                        deletionManager: deletionManager,
+                        deletionSource: .category
+                    )
+                } label: {
+                    CategoryMediaRow(title: "On This Day", assets: items, deletionManager: deletionManager)
+                }
+            }
         }
     }
 
@@ -137,10 +176,10 @@ private struct CategoryMediaRow: View {
 
     var body: some View {
         let mediaCount = deletionManager.pendingAssets.isEmpty ? assets.count : assets.count {
-            !deletionManager.isPending($0)
+            !self.deletionManager.isPending($0)
         }
         HStack(spacing: 12) {
-            CategoryMediaCollage(assets: Array(assets.prefix(3)))
+            CategoryMediaCollage(assets: Array(assets.lazy.filter { !self.deletionManager.isPending($0) }.prefix(3)))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
