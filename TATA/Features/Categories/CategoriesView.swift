@@ -124,7 +124,13 @@ struct CategoriesView: View {
         Section {
             let items = model.onThisDay
             if items.isEmpty {
-                Label {
+                HStack(spacing: 12) {
+                    Image(systemName: "calendar")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                        .frame(width: 76, height: 44)
+                        .accessibilityHidden(true)
+
                     VStack(alignment: .leading, spacing: 4) {
                         Text("On This Day")
                             .font(.body.weight(.semibold))
@@ -132,8 +138,6 @@ struct CategoriesView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                } icon: {
-                    Image(systemName: "calendar")
                 }
             } else {
                 NavigationLink {
