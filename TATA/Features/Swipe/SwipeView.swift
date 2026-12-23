@@ -67,6 +67,9 @@ struct SwipeView: View {
     var body: some View {
         GeometryReader { safeAreaProxy in
             GeometryReader { proxy in
+                let mediaInsets: (PHAsset) -> EdgeInsets = { asset in
+                    asset.mediaSubtypes.contains(.photoScreenshot) ? safeAreaProxy.safeAreaInsets : EdgeInsets()
+                }
                 let previewSize = SwipeGesture.previewSize(in: proxy.size, scale: displayScale)
                 let progress = progress(in: proxy.size)
                 let shrinksCurrent = isReversing || (isAdvancing && drag.direction == .delete)
@@ -76,6 +79,7 @@ struct SwipeView: View {
                     if let next = model.next {
                         MediaView(asset: next, showsPlaybackButton: false, targetSize: previewSize)
                             .id(next.localIdentifier)
+                            .padding(mediaInsets(next))
                             .frame(width: proxy.size.width, height: proxy.size.height)
                             .scaleEffect(reduceMotion ? 1 : 0.8 + 0.2 * progress, anchor: .center)
                             .opacity(isAdvancing ? Double(progress) : 0)
@@ -96,6 +100,7 @@ struct SwipeView: View {
                             )
                             .environment(\.swipePreview, SwipePreview(size: previewSize, rapid: model.isBrowsingRapidly))
                             .id(current.localIdentifier)
+                            .padding(mediaInsets(current))
                         } else if model.isComplete {
                             ReviewSummary(model: model, showPending: showPending)
                                 .padding(.bottom, ActionButtonLayout.height + 24)
@@ -128,6 +133,7 @@ struct SwipeView: View {
                     if let previous = model.previous {
                         MediaView(asset: previous, showsPlaybackButton: false, targetSize: previewSize)
                             .id(previous.localIdentifier)
+                            .padding(mediaInsets(previous))
                             .frame(width: proxy.size.width, height: proxy.size.height)
                             .offset(x: reduceMotion ? 0 : -proxy.size.width * (1 - progress))
                             .opacity(isReversing ? (reduceMotion ? Double(progress) : 1) : 0)
@@ -141,6 +147,7 @@ struct SwipeView: View {
                             showsPlaybackButton: false,
                             targetSize: previewSize
                         )
+                        .padding(mediaInsets(returningAsset))
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .allowsHitTesting(false)
                         .transition(
