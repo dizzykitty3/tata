@@ -17,7 +17,7 @@ struct SwipePlayer: View {
     @AppStorage(MediaAction.storageKey) private var actionOrder = MediaAction.defaultOrder
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
     @AppStorage(MediaAction.skipKey) private var showSkip = false
-    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = ""
+    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = MediaAction.defaultHiddenActions
 
     @StateObject private var playbackControl = MediaPlaybackControl()
     @AppStorage("tapToHideMediaUI") private var tapToHideMediaUI = true
@@ -110,6 +110,26 @@ struct SwipePlayer: View {
 
     @ViewBuilder
     private var swipeActions: some View {
+        HStack(spacing: 12) {
+            groupedActions
+            if showUnavailable || swipeActionIsAvailable(.pendingDeletions) {
+                Group {
+                    if swipeActionIsAvailable(.pendingDeletions) {
+                        swipeAction(.pendingDeletions)
+                    } else {
+                        UnavailableMediaActionButton(action: .pendingDeletions)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
+    @ViewBuilder
+    private var groupedActions: some View {
         if !availableSwipeActions.isEmpty || showsRefreshSuggestion {
             let buttons = HStack(spacing: 0) {
                 ForEach(availableSwipeActions) { action in
@@ -127,8 +147,6 @@ struct SwipePlayer: View {
                     .scrollIndicators(.hidden)
                     .frame(height: ActionButtonLayout.height)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
             .padding(.horizontal, 6)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
@@ -175,7 +193,7 @@ struct SwipePlayer: View {
                     isShowingPendingDeletions = true
                 } label: {
                     PendingDeletionCountLabel(count: deletionManager.pendingAssets.count)
-                            .monospacedDigit()
+                        .monospacedDigit()
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .frame(height: ActionButtonLayout.height)

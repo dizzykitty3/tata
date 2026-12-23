@@ -6,6 +6,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
 
     static let skipKey = "showSwipeSkip"
     static let showUnavailableKey = "showUnavailableMediaActions"
+    static let defaultHiddenActions = MediaAction.delete.rawValue
     static let hiddenStorageKey = "hiddenMediaActions"
 
     var isRequired: Bool { self == .playback || self == .pendingDeletions }
@@ -20,7 +21,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
     }
 
     static let storageKey = "mediaActionOrder"
-    static let defaultOrder = allCases.map(\.rawValue).joined(separator: ",")
+    static let defaultOrder = allCases.filter { $0 != .pendingDeletions }.map(\.rawValue).joined(separator: ",")
 
     var id: String { rawValue }
 
@@ -62,7 +63,7 @@ enum MediaAction: String, CaseIterable, Identifiable {
         if !result.contains(.mute), let playbackIndex = result.firstIndex(of: .playback) {
             result.insert(.mute, at: playbackIndex + 1)
         }
-        return result + allCases.filter { !result.contains($0) }
+        return (result + allCases.filter { !result.contains($0) }).filter { $0 != .pendingDeletions }
     }
 }
 
@@ -71,7 +72,7 @@ struct MediaActionOrderView: View {
     @AppStorage(MediaAction.storageKey) private var storedOrder = MediaAction.defaultOrder
 
     @AppStorage(MediaAction.skipKey) private var showSkip = false
-    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = ""
+    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = MediaAction.defaultHiddenActions
 
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
 
@@ -135,7 +136,7 @@ struct MediaActionOrderView: View {
                         ActionFeedback.light()
                         blockingAction.run(message: "Restoring Defaults…") {
                             storedOrder = MediaAction.defaultOrder
-                            hiddenActions = ""
+                            hiddenActions = MediaAction.defaultHiddenActions
                             showSkip = false
                             showUnavailable = false
                         }

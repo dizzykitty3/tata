@@ -131,7 +131,7 @@ struct MediaPendingDeletionButton: View {
 struct MediaDetailActionBar: View {
     @AppStorage(MediaAction.storageKey) private var actionOrder = MediaAction.defaultOrder
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
-    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = ""
+    @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = MediaAction.defaultHiddenActions
 
     let asset: PHAsset
     let deletionManager: DeletionManager?
