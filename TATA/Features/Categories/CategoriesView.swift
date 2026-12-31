@@ -11,6 +11,13 @@ struct CategoriesView: View {
     @ObservedObject var deletionManager: DeletionManager
     @Binding var isShowingPendingDeletions: Bool
 
+    private enum Shortcut: Hashable {
+        case onThisDay
+        case cleanup(CleanupCategory)
+    }
+
+    @State private var selectedShortcut: Shortcut?
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -29,8 +36,7 @@ struct CategoriesView: View {
                     }
                 } else {
                     List {
-                        onThisDaySection
-                        cleanupSection
+                        shortcuts
 
                         albumSection(
                             title: "Personal Albums",
@@ -89,6 +95,27 @@ struct CategoriesView: View {
                 }
             }
             .navigationTitle("Categories")
+            .navigationDestination(item: $selectedShortcut) { shortcut in
+                switch shortcut {
+                case .onThisDay:
+                    if model.onThisDay.isEmpty {
+                        ContentUnavailableView("On This Day", systemImage: "calendar",
+                            description: Text("No photos or videos to review from this day in past years. Check back tomorrow."))
+                    } else {
+                        MediaGridView(assets: model.onThisDay, title: "On This Day",
+                                      deletionManager: deletionManager, deletionSource: .category)
+                    }
+                case .cleanup(let category):
+                    let items = model.cleanup[category] ?? []
+                    if category.minimumBytes != nil {
+                        LargeMediaView(category: category, candidates: items,
+                                       generation: model.cleanupGeneration, deletionManager: deletionManager)
+                    } else {
+                        MediaGridView(assets: items, title: category.rawValue,
+                                      deletionManager: deletionManager, deletionSource: .category)
+                    }
+                }
+            }
         }
         .onAppear { model.loadIfNeeded() }
         .onChange(of: scenePhase) { _, phase in
@@ -99,58 +126,39 @@ struct CategoriesView: View {
         }
     }
 
-    private var cleanupSection: some View {
-        Section("Cleanup") {
-            ForEach(CleanupCategory.allCases) { category in
-                if let items = model.cleanup[category] {
-                    NavigationLink {
-                        if category.minimumBytes != nil {
-                            LargeMediaView(category: category, candidates: items,
-                                           generation: model.cleanupGeneration, deletionManager: deletionManager)
-                        } else {
-                            MediaGridView(assets: items, title: category.rawValue,
-                                          deletionManager: deletionManager, deletionSource: .category)
-                        }
-                    } label: {
-                        CleanupRow(category: category)
-                    }
-                    .listRowInsets(.vertical, 8)
-                }
-            }
-        }
-    }
-
-    private var onThisDaySection: some View {
+    private var shortcuts: some View {
         Section {
-            let items = model.onThisDay
-            if items.isEmpty {
+            ScrollView(.horizontal) {
                 HStack(spacing: 12) {
-                    Image(systemName: "calendar")
-                        .font(.title2)
-                        .foregroundStyle(.tint)
-                        .frame(width: 76, height: 44)
-                        .accessibilityHidden(true)
+                    Button {
+                        selectedShortcut = .onThisDay
+                    } label: {
+                        ShortcutCard(title: "On This Day", symbol: "calendar",
+                                     value: model.onThisDay.count.formatted(), color: .yellow)
+                    }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("On This Day")
-                            .font(.body.weight(.semibold))
-                        Text("No photos or videos to review from this day in past years. Check back tomorrow.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    ForEach(CleanupCategory.allCases) { category in
+                        if let items = model.cleanup[category] {
+                            Button {
+                                selectedShortcut = .cleanup(category)
+                            } label: {
+                                ShortcutCard(title: category.rawValue, symbol: category.symbol,
+                                             value: category.minimumBytes.map { "≥" + MediaFileFormatting.size($0) }
+                                                ?? items.count.formatted(),
+                                             color: category.cardColor)
+                            }
+                            .accessibilityHint(category.detail ?? "")
+                        }
                     }
                 }
-            } else {
-                NavigationLink {
-                    MediaGridView(
-                        assets: items,
-                        title: "On This Day",
-                        deletionManager: deletionManager,
-                        deletionSource: .category
-                    )
-                } label: {
-                    CategoryMediaRow(title: "On This Day", assets: items, deletionManager: deletionManager)
-                }
+                .buttonStyle(.plain)
+                .scrollTargetLayout()
             }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
     }
 
@@ -244,27 +252,60 @@ private struct CategoryMediaCollage: View {
     }
 }
 
-private struct CleanupRow: View {
-    let category: CleanupCategory
+private extension CleanupCategory {
+    var cardColor: Color {
+        switch self {
+        case .largeVideos: .blue
+        case .largePhotos: .orange
+        case .shortVideos: .purple
+        case .oldScreenshots: .teal
+        case .screenshots: .green
+        case .recordings: .pink
+        case .bursts: .indigo
+        }
+    }
+}
+
+private struct ShortcutCard: View {
+    let title: String
+    let symbol: String
+    let value: String
+    let color: Color
+
+    @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 144
+    @ScaledMetric(relativeTo: .subheadline) private var height: CGFloat = 84
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: category.symbol)
-                .font(.title2)
-                .foregroundStyle(.tint)
-                .frame(width: 76, height: 44)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(category.rawValue)
-                    .font(.body.weight(.semibold))
-                if let detail = category.detail {
-                    Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: symbol)
+                    .font(.headline)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 4)
+                Text(value)
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.black.opacity(0.72))
             }
+            Text(title)
+                .font(.subheadline.bold())
+                .minimumScaleFactor(0.8)
         }
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 76 + 12 }
+        .lineLimit(1)
+        .foregroundStyle(.black.opacity(0.88))
+        .padding(.horizontal, 12)
+        .frame(width: width, height: height)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.white)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(colors: [color.opacity(0.23), color.opacity(0.46)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }
