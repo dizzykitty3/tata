@@ -140,7 +140,7 @@ struct MediaDetailActionBar: View {
     let dismiss: () -> Void
 
     private var availableActions: [MediaAction] {
-        MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions).filter { action in
+        MediaAction.visibleActions(order: actionOrder, hidden: hiddenActions, showSkip: false).filter { action in
             if action == .removeFromPendingDeletions { return detailActionIsAvailable(action) }
             return showUnavailable || detailActionIsAvailable(action)
         }

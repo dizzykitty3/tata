@@ -196,8 +196,10 @@ private struct UserGuideContent: View {
             }
 
             VStack(alignment: .leading, spacing: 24) {
-                OnboardingStep(symbol: "arrow.left.arrow.right", title: "Browse",
-                               detail: "Swipe left or right to review your media.")
+                OnboardingStep(symbol: "arrow.left", title: "Keep",
+                               detail: "Swipe left to keep a photo or video. Swipe remembers your choice and leaves it out of future reviews.")
+                OnboardingStep(symbol: "forward.end", title: "Skip",
+                               detail: "Tap Skip to decide later. You can review skipped items at the end of the session.")
                 OnboardingStep(symbol: "arrow.up", title: "Set Aside",
                                detail: "Swipe up to add media to Pending Deletions. Review it before confirming deletion.")
                 OnboardingStep(symbol: "arrow.uturn.backward", title: "Undo",

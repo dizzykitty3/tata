@@ -99,7 +99,7 @@ struct DeletionTests {
 
     @Test func undoMixedDecisionsPersistsBothChanges() throws {
         defer { cleanup() }
-        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
+        defaults.set(false, forKey: "rememberKeptMedia")
         model.moveNext()
         model.markCurrentForDeletion()
         let target = try #require(model.history.last)
@@ -245,7 +245,6 @@ struct DeletionTests {
 
     @Test func keptMediaStaysHiddenAfterRestoringFromTimeline() throws {
         defer { cleanup() }
-        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
         model.moveNext()
         manager.add(assets[0], source: .date)
         #expect(manager.restorePendingAssets(with: ["1"]))
@@ -258,8 +257,8 @@ struct DeletionTests {
     @Test func scopedNavigationAndUndoPreserveLibraryPosition() throws {
         defer { cleanup() }
         model.moveNext()
-        let scoped = model.startScope([assets[0], assets[3]])
-        #expect(scoped.current?.localIdentifier == "1")
+        let scoped = model.startScope([assets[0], assets[2], assets[3]])
+        #expect(scoped.current?.localIdentifier == "3")
         scoped.moveNext()
         #expect(scoped.current?.localIdentifier == "4")
         scoped.markCurrentForDeletion()
@@ -271,7 +270,7 @@ struct DeletionTests {
         #expect(scoped.current == nil)
         model.finishScope()
         #expect(model.current?.localIdentifier == "2")
-        #expect(model.next?.localIdentifier == "3")
+        #expect(model.next == nil)
         #expect(pending.isEmpty)
     }
 
@@ -294,7 +293,6 @@ struct DeletionTests {
 
     @Test func scopedDecisionsCarryOverWhenLibraryAnchorDisappears() throws {
         defer { cleanup() }
-        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
         let scoped = model.startScope([assets[0], assets[1]])
         scoped.moveNext()
         scoped.markCurrentForDeletion()
@@ -453,16 +451,15 @@ struct DeletionTests {
         #expect(manager.undoSwipeDeletions(["1"]))
     }
 
-    @Test func skipIsOptInAndReorderable() {
+    @Test func skipIsVisibleByDefaultAndReorderable() {
         defer { cleanup() }
         let order = "skip,delete"
-        #expect(!MediaAction.visibleActions(order: order, hidden: "").contains(.skip))
-        #expect(MediaAction.visibleActions(order: order, hidden: "", showSkip: true).first == .skip)
+        #expect(!MediaAction.visibleActions(order: order, hidden: "", showSkip: false).contains(.skip))
+        #expect(MediaAction.visibleActions(order: order, hidden: "").first == .skip)
     }
 
     @Test func skippingDoesNotPersistAReviewAndSupportsBackAndUndo() throws {
         defer { cleanup() }
-        defaults.set(true, forKey: SwipeViewModel.rememberKeptMediaKey)
         model.skip()
         #expect(model.current?.localIdentifier == "2")
         #expect(model.skippedCount == 1)
@@ -505,20 +502,20 @@ struct DeletionTests {
         #expect(model.reviewedCount == 4)
         #expect(pending == ["3", "4"])
         model.returnToLatest()
-        #expect(model.current?.localIdentifier == "1")
+        #expect(model.current == nil)
     }
 
     @Test func skippingEntireScopeDoesNotChangeLibraryPosition() {
         defer { cleanup() }
         model.moveNext()
-        let scope = model.startScope([assets[0], assets[3]])
+        let scope = model.startScope([assets[0], assets[2], assets[3]])
         scope.skip()
         scope.skip()
         #expect(scope.isComplete)
         #expect(scope.reviewedCount == 0)
         scope.reviewSkipped()
         scope.reset(with: assets)
-        #expect(scope.current?.localIdentifier == "1")
+        #expect(scope.current?.localIdentifier == "3")
         #expect(scope.next?.localIdentifier == "4")
         model.finishScope()
         #expect(model.current?.localIdentifier == "2")

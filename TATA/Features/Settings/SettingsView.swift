@@ -20,9 +20,6 @@ struct SettingsView: View {
     @AppStorage(FavoriteDeletionConfirmation.settingKey)
     private var confirmBeforeDeletingFavorites = true
 
-    @AppStorage(SwipeViewModel.rememberKeptMediaKey)
-    private var rememberKeptMedia = false
-
     @AppStorage(KeptMediaFilter.enabledKey)
     private var excludeKeptMedia = true
 
@@ -84,35 +81,29 @@ struct SettingsView: View {
     private var browsingHistorySettings: some View {
         Form {
             Section {
-                Toggle("Remember Kept Media", isOn: $rememberKeptMedia)
+                Toggle("Hide Kept Media in Timeline and Categories", isOn: $excludeKeptMedia)
 
-                if rememberKeptMedia {
-                    Toggle("Hide Kept Media in Timeline and Categories", isOn: $excludeKeptMedia)
+                Button("Clear Kept Media & Return to Latest") {
+                    ActionFeedback.light()
+                    isConfirmingClearKeptMedia = true
                 }
-
-                if !rememberKeptMedia {
-                    Button("Clear Kept Media & Return to Latest") {
+                .confirmationDialog(
+                    "Clear Kept Media & Return to Latest?",
+                    isPresented: $isConfirmingClearKeptMedia,
+                    titleVisibility: .hidden
+                ) {
+                    Button("Clear History & Return to Latest", role: .destructive) {
                         ActionFeedback.light()
-                        isConfirmingClearKeptMedia = true
-                    }
-                    .confirmationDialog(
-                        "Clear Kept Media & Return to Latest?",
-                        isPresented: $isConfirmingClearKeptMedia,
-                        titleVisibility: .hidden
-                    ) {
-                        Button("Clear History & Return to Latest", role: .destructive) {
-                            ActionFeedback.light()
-                            blockingAction.run(message: "Clearing Kept Media…") {
-                                await clearKeptMediaAndReturnToLatest()
-                            }
+                        blockingAction.run(message: "Clearing Kept Media…") {
+                            await clearKeptMediaAndReturnToLatest()
                         }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("This will clear your kept media history and return Swipe to the newest available media. This cannot be undone. No photos or videos will be deleted.")
                     }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This will clear your kept media history and return Swipe to the newest available media. This cannot be undone. No photos or videos will be deleted.")
                 }
             } footer: {
-                Text("Remember media you swipe left to keep, so you can focus on unreviewed items next time.")
+                Text("Swipe remembers the photos and videos you keep. Clear your history to review them again.")
             }
         }
         .navigationTitle("Browsing History")

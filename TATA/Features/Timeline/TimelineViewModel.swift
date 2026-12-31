@@ -86,8 +86,7 @@ final class TimelineViewModel: ObservableObject {
 
     func loadIfNeeded(grouping: TimelineGrouping) {
         let revision = PhotoLibraryRevision.shared.value
-        let remember = UserDefaults.standard.bool(forKey: SwipeViewModel.rememberKeptMediaKey)
-        let historyRevision = remember ? kept.revision : nil
+        let historyRevision = kept.revision
         let hide = kept.visibleRevision != nil
         if loadedRevision != revision { sourceAssets = nil }
         else if loadedGrouping == grouping, filteredRevision == historyRevision, hidesKept == hide { return }
@@ -99,7 +98,7 @@ final class TimelineViewModel: ObservableObject {
         hidesKept = hide
         isLoading = true
         let cached = sourceAssets
-        let reviewed = remember ? kept.identifiers : nil
+        let reviewed = kept.identifiers
         loading = Task { [weak self] in
             let result = await Self.group(cached, kept: reviewed, hideKept: hide, by: grouping)
             guard !Task.isCancelled, let self else { return }

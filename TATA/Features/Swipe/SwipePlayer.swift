@@ -16,7 +16,7 @@ struct SwipePlayer: View {
 
     @AppStorage(MediaAction.storageKey) private var actionOrder = MediaAction.defaultOrder
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
-    @AppStorage(MediaAction.skipKey) private var showSkip = false
+    @AppStorage(MediaAction.skipKey) private var showSkip = true
     @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = MediaAction.defaultHiddenActions
 
     @StateObject private var playbackControl = MediaPlaybackControl()

@@ -24,7 +24,6 @@ final class SwipeViewModel: ObservableObject {
         }
         deletionManager.service.preload(assets: nearby, size: previewSize)
     }
-    static let rememberKeptMediaKey = "rememberKeptMedia"
     private let kept: KeptMediaFilter
     private let scopeIDs: Set<String>?
     private var librarySnapshot: [PHAsset] = []
@@ -51,10 +50,6 @@ final class SwipeViewModel: ObservableObject {
 
     private func includes(_ asset: PHAsset) -> Bool {
         (retryIDs ?? scopeIDs)?.contains(asset.localIdentifier) ?? true
-    }
-
-    private var remembersKeptMedia: Bool {
-        deletionManager.defaults.bool(forKey: Self.rememberKeptMediaKey)
     }
 
     func clearKeptMediaAndReturnToLatest() async {
@@ -247,7 +242,7 @@ final class SwipeViewModel: ObservableObject {
         let additions = restored.filter {
             includes($0) && !existing.contains($0.localIdentifier)
                 && !deletionManager.confirmedDeletedIdentifiers.contains($0.localIdentifier)
-                && (!remembersKeptMedia || !kept.identifiers.contains($0.localIdentifier))
+                && !kept.identifiers.contains($0.localIdentifier)
         }
         guard !additions.isEmpty else { return }
         let anchor = current?.localIdentifier
@@ -287,19 +282,18 @@ final class SwipeViewModel: ObservableObject {
         if !sessionSkipped.isEmpty {
             sessionSkipped.formIntersection(assets.lazy.map(\.localIdentifier))
             sessionSkipped.subtract(deletionManager.pendingAssets.map(\.localIdentifier))
-            if remembersKeptMedia { sessionSkipped.subtract(kept.identifiers) }
+            sessionSkipped.subtract(kept.identifiers)
         }
         defer { reconcileProgress() }
         let wasAtEnd = current == nil && previous != nil && (isScoped || !sessionSkipped.isEmpty)
-        let remember = remembersKeptMedia
         let deleted = deletionManager.confirmedDeletedIdentifiers
-        if !isScoped && retryIDs == nil && deletionManager.pendingAssets.isEmpty && deleted.isEmpty && (!remember || kept.identifiers.isEmpty) {
+        if !isScoped && retryIDs == nil && deletionManager.pendingAssets.isEmpty && deleted.isEmpty && kept.identifiers.isEmpty {
             self.assets.reset(assets)
         } else {
             self.assets.reset(assets.filter {
                 includes($0) && !deletionManager.isPending($0)
                     && !deleted.contains($0.localIdentifier)
-                    && (!remember || !kept.identifiers.contains($0.localIdentifier))
+                    && !kept.identifiers.contains($0.localIdentifier)
             })
         }
         let anchor = current?.localIdentifier
@@ -379,7 +373,7 @@ final class SwipeViewModel: ObservableObject {
         } else {
             sessionSkipped.remove(current.localIdentifier)
             sessionKept.insert(current.localIdentifier)
-            if remembersKeptMedia { kept.keep(current.localIdentifier) }
+            kept.keep(current.localIdentifier)
         }
         record(Decision(asset: current, kind: skipping ? .skip : .keep, position: index))
         load(index: index + 1, browsing: true)

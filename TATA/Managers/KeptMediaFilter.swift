@@ -14,8 +14,7 @@ final class KeptMediaFilter {
 
     var visibleRevision: Int? {
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: SwipeViewModel.rememberKeptMediaKey),
-              defaults.object(forKey: Self.enabledKey) as? Bool ?? true else { return nil }
+        guard defaults.object(forKey: Self.enabledKey) as? Bool ?? true else { return nil }
         return revision
     }
 

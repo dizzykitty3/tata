@@ -11,12 +11,12 @@ enum MediaAction: String, CaseIterable, Identifiable {
 
     var isRequired: Bool { self == .playback || self == .pendingDeletions }
 
-    func isVisible(hidden: String, showSkip: Bool = false) -> Bool {
+    func isVisible(hidden: String, showSkip: Bool = true) -> Bool {
         if self == .skip { return showSkip }
         return self == .removeFromPendingDeletions || isRequired || !hidden.split(separator: ",").contains(Substring(rawValue))
     }
 
-    static func visibleActions(order: String, hidden: String, showSkip: Bool = false) -> [MediaAction] {
+    static func visibleActions(order: String, hidden: String, showSkip: Bool = true) -> [MediaAction] {
         ordered(order).filter { $0.isVisible(hidden: hidden, showSkip: showSkip) }
     }
 
@@ -71,7 +71,7 @@ struct MediaActionOrderView: View {
     @EnvironmentObject private var blockingAction: BlockingActionController
     @AppStorage(MediaAction.storageKey) private var storedOrder = MediaAction.defaultOrder
 
-    @AppStorage(MediaAction.skipKey) private var showSkip = false
+    @AppStorage(MediaAction.skipKey) private var showSkip = true
     @AppStorage(MediaAction.hiddenStorageKey) private var hiddenActions = MediaAction.defaultHiddenActions
 
     @AppStorage(MediaAction.showUnavailableKey) private var showUnavailable = false
@@ -137,7 +137,7 @@ struct MediaActionOrderView: View {
                         blockingAction.run(message: "Restoring Defaults…") {
                             storedOrder = MediaAction.defaultOrder
                             hiddenActions = MediaAction.defaultHiddenActions
-                            showSkip = false
+                            showSkip = true
                             showUnavailable = false
                         }
                     }
